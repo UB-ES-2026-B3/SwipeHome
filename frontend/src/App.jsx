@@ -11,6 +11,7 @@ import { ProfilePage } from './pages/ProfilePage'
 import { RegisterPage } from './pages/RegisterPage'
 import { RegisterChoicePage } from './pages/RegisterChoicePage'
 import { SellerHome } from './pages/SellerHome'
+import { SellerPropertiesPage } from './pages/SellerPropertiesPage'
 import { SellerMatchesPage } from './pages/SellerMatchesPage'
 
 /**
@@ -75,6 +76,15 @@ export default function App() {
         element={
           <PrivateRoute requiredRole="SELLER">
             <SellerMatchesPage />
+          </PrivateRoute>
+        }
+      />
+
+      <Route
+        path="/vendedor/inmuebles"
+        element={
+          <PrivateRoute requiredRole="SELLER">
+            <SellerPropertiesPage />
           </PrivateRoute>
         }
       />

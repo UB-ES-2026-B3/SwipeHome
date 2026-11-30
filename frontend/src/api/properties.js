@@ -41,6 +41,26 @@ export function getActiveProperties(signal) {
   return authenticatedRequest('/api/inmuebles', { signal })
 }
 
+export function getMyProperties(signal) {
+  return authenticatedRequest('/api/inmuebles/mios', { method: 'GET', signal })
+}
+
+export function updateMyProperty(propertyId, changes) {
+  return authenticatedRequest(`/api/inmuebles/${encodeURIComponent(propertyId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(changes),
+  })
+}
+
+export function changePropertyAvailability(propertyId, action, version) {
+  return authenticatedRequest(`/api/inmuebles/${encodeURIComponent(propertyId)}/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version }),
+  })
+}
+
 export function exploreProperties(cursor = null) {
   const query = new URLSearchParams({ limit: '20' })
   if (cursor) query.set('cursor', cursor)

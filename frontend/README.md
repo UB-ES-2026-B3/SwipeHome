@@ -60,6 +60,12 @@ Son las mismas que ejecuta el CI.
 
 ## Publicación de inmuebles (US3-8)
 
+El vendedor también puede consultar `/vendedor/inmuebles` desde «Mis inmuebles».
+La lista muestra los estados y motivos de cierre, permite filtrar y pagina en el
+navegador los resultados de `GET /api/inmuebles/mios`. Las acciones de
+disponibilidad y edición del título respetan las capacidades y la versión
+devueltas por el servidor; una propuesta pendiente bloquea su gestión.
+
 El vendedor abre `/publicar` desde «Publicar» en su inicio. La ruta exige rol
 `SELLER`; a un `BUYER` se le redirige a su inicio. El formulario envía los campos
 y las fotografías con `FormData` a `POST /api/inmuebles`, autenticando con el ID

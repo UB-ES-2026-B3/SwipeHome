@@ -70,6 +70,30 @@ class ManagementHttpTests(SimpleTestCase):
             self.assertEqual(res.status_code, 403, f"Expected 403 for {method} {path}")
             self.profile.return_value = {"role": "SELLER", "uid": "seller"}
 
+    def test_my_listings_includes_legacy_paused_and_closed_for_owner(self):
+        snapshots = []
+        for identifier, data in (
+            ("active", {"seller_uid": "seller", "published": True}),
+            ("paused", {"seller_uid": "seller", "published": False}),
+            ("closed", {"seller_uid": "seller", "published": False, "availability": "CLOSED"}),
+            ("other", {"seller_uid": "other", "published": False}),
+        ):
+            snap = MagicMock(id=identifier)
+            snap.to_dict.return_value = data
+            snapshots.append(snap)
+        client = MagicMock()
+        client.get_all.return_value = []
+        with patch.object(repo, "get_app"), \
+             patch.object(repo.firestore, "client", return_value=client), \
+             patch.object(repo, "_listings") as listings:
+            listings.return_value.stream.return_value = snapshots
+            res = self.request("get", "/api/inmuebles/mios")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            {item["id"]: item["availability"] for item in res.json()["items"]},
+            {"active": "ACTIVE", "paused": "PAUSED", "closed": "CLOSED"},
+        )
+
     def test_invalid_document_ids_and_not_found(self):
         for invalid_id in ("a" * 1501, ".", ".."):
             res = self.request("get", f"/api/inmuebles/{invalid_id}/gestion")

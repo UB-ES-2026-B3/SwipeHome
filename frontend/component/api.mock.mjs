@@ -13,5 +13,8 @@ export const getProposal = call('getProposal')
 export const resolveProposal = call('resolveProposal')
 
 export const getActiveProperties = call('getActiveProperties')
+export const getMyProperties = call('getMyProperties')
+export const updateMyProperty = call('updateMyProperty')
+export const changePropertyAvailability = call('changePropertyAvailability')
 export const getFilterOptions = call('getFilterOptions')
 export const resetSearchPreferences = call('resetSearchPreferences')

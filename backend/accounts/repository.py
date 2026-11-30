@@ -1318,7 +1318,9 @@ def get_seller_management_listings(uid):
     owned = []
     for snap in snapshots:
         d = snap.to_dict()
-        if d.get("published") is True and d.get("seller_uid") == uid:
+        if d.get("seller_uid") == uid and (
+            d.get("published") is True or listing_availability(d) in ("PAUSED", "CLOSED")
+        ):
             owned.append((snap.id, d))
     if not owned:
         return []
