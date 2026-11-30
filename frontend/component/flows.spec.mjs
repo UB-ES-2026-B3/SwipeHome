@@ -12,7 +12,7 @@ const mocks = new Map([
 ])
 let browser, server, origin
 const success = (data, hold) => ({ status: 200, data, hold })
-const error = (status, text) => ({ status, data: { error: text } })
+const error = (status, text, hold) => ({ status, data: { error: text }, hold })
 const page = (items, cursor = null) => ({ items, next_cursor: cursor })
 const stamp = '2026-11-08T00:00:00Z'
 const home = {
@@ -86,7 +86,7 @@ component('US 10.1 estados, paginación y gestión de inmuebles', 'SellerPropert
       ] }, 'properties'),
       success({ items: [{ ...home, id: 'home-0', title: 'Piso 0', availability: 'PAUSED', version: 4, can_reactivate: true, can_edit: true, can_withdraw: true }] }),
     ],
-    changePropertyAvailability: [success({ availability: 'PAUSED', version: 4 })],
+    changePropertyAvailability: [success({ id: 'home-0', availability: 'PAUSED', version: 4 })],
   },
 }, async (tab) => {
   await tab.text('Cargando inmuebles')
@@ -139,7 +139,7 @@ component('US 10.1 reactivación y retirada', 'SellerPropertiesPage', {
       success({ items: [{ ...home, version: 3, can_edit: true, can_pause: true, can_withdraw: true }] }),
       success({ items: [{ ...home, availability: 'CLOSED', closure_reason: 'WITHDRAWN', version: 4 }] }),
     ],
-    changePropertyAvailability: [success({ version: 3 }), success({ version: 4 })],
+    changePropertyAvailability: [success({ id: 'home', availability: 'ACTIVE', version: 3 }), success({ id: 'home', availability: 'CLOSED', version: 4 })],
   },
 }, async (tab) => {
   await tab.text('Estado: Pausado')
@@ -147,6 +147,8 @@ component('US 10.1 reactivación y retirada', 'SellerPropertiesPage', {
   await tab.text('Estado: Activo')
   await tab.click('Retirar')
   await tab.text('Retirado por el propietario')
+  assert.match((await tab.evaluate(() => window.qa.confirmations))[0], /Piso de prueba/)
+  assert.match((await tab.evaluate(() => window.qa.confirmations))[0], /historial/)
   assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [
     ['home', 'reactivar', 2], ['home', 'retirar', 3],
   ])
@@ -156,8 +158,11 @@ component('US 10.2 edición conserva cambios, orden y errores', 'PropertyEdit', 
   path: '/vendedor/inmuebles/home/editar',
   role: 'SELLER',
   replies: {
-    getPropertyForEditing: [success({ ...home, photos: ['https://example.com/one.jpg', 'https://example.com/two.jpg'], version: 3, can_edit: true })],
-    savePropertyEdit: [error(409, 'El anuncio ha cambiado.'), success({ version: 4 })],
+    getPropertyForEditing: [
+      success({ ...home, photos: ['https://example.com/one.jpg', 'https://example.com/two.jpg'], version: 3, can_edit: true }),
+      success({ ...home, title: 'Versión en servidor', photos: ['https://example.com/current.jpg'], version: 4, can_edit: true }),
+    ],
+    savePropertyEdit: [error(409, 'El anuncio ha cambiado.'), success({ id: 'home', version: 4 })],
   },
 }, async (tab) => {
   await tab.text('Editar inmueble')
@@ -176,14 +181,125 @@ component('US 10.2 edición conserva cambios, orden y errores', 'PropertyEdit', 
   await tab.click('Mover fotografía 2 hacia delante')
   await tab.click('Retirar fotografía 3')
   await tab.click('Guardar cambios')
-  await tab.text('El anuncio ha cambiado.')
+  await tab.text('El inmueble ha cambiado')
+  await tab.click('Consultar versión actual')
+  await tab.text('Versión en servidor')
+  await tab.text('Versión actual: 4')
   assert.equal(await tab.evaluate(() => document.querySelector('#property-title').value), 'Piso reformado')
   assert.deepEqual(await tab.evaluate(() => {
     const [, values, photos, version] = window.qa.calls.find((call) => call.name === 'savePropertyEdit').args
     return { title: values.title, photos: photos.map((photo) => photo.file ? photo.file.name : photo.preview), version }
   }), { title: 'Piso reformado', photos: ['new.jpg', 'https://example.com/one.jpg'], version: 3 })
+  assert.equal((await calls(tab, 'savePropertyEdit')).length, 1)
   await tab.click('Guardar cambios')
+  await tab.text('Cambios guardados')
+  await tab.click('Volver a mis inmuebles')
   await tab.text('Lista de inmuebles')
+})
+
+component('US 10.3 operación en curso, error y actualización', 'SellerPropertiesPage', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  replies: {
+    getMyProperties: [
+      success({ items: [{ ...home, version: 2, can_pause: true, can_withdraw: true, can_edit: true }] }),
+      success({ items: [{ ...home, availability: 'PAUSED', version: 3, can_reactivate: true, can_edit: true }] }),
+    ],
+    changePropertyAvailability: [error(409, 'Conflicto.', 'pause')],
+  },
+}, async (tab) => {
+  await tab.text('Estado: Activo')
+  await tab.evaluate(() => {
+    const buttons = [...document.querySelectorAll('button')]
+    const pause = buttons.find((button) => button.textContent === 'Pausar')
+    pause.click()
+    pause.click()
+  })
+  await waitFor(async () => (await calls(tab, 'changePropertyAvailability')).length === 1, 'pausa iniciada')
+  assert.equal(await disabled(tab, '.seller-properties__card button'), true)
+  await release(tab, 'pause')
+  await tab.text('El anuncio ha cambiado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble pausado.')), false)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Activo')), true)
+  await tab.click('Actualizar lista')
+  await tab.text('Estado: Pausado')
+  assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [['home', 'pausar', 2]])
+})
+
+component('US 10.3 una respuesta incoherente no confirma la pausa', 'SellerPropertiesPage', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  replies: {
+    getMyProperties: [success({ items: [{ ...home, version: 2, can_pause: true }] })],
+    changePropertyAvailability: [success({ id: 'home', availability: 'ACTIVE', version: 3 })],
+  },
+}, async (tab) => {
+  await tab.text('Estado: Activo')
+  await tab.click('Pausar')
+  await tab.text('El servidor no confirmó el resultado de la operación.')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble pausado.')), false)
+  assert.equal((await calls(tab, 'getMyProperties')).length, 1)
+})
+
+component('US 10.3 operación confirmada con fallo al recargar', 'SellerPropertiesPage', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  replies: {
+    getMyProperties: [
+      success({ items: [{ ...home, version: 2, can_pause: true }] }),
+      error(503, 'No se pudo actualizar la lista.'),
+      success({ items: [{ ...home, availability: 'PAUSED', version: 3, can_reactivate: true }] }),
+    ],
+    changePropertyAvailability: [success({ id: 'home', availability: 'PAUSED', version: 3 })],
+  },
+}, async (tab) => {
+  await tab.text('Estado: Activo')
+  await tab.click('Pausar')
+  await tab.text('La operación fue confirmada, pero no se pudo actualizar la lista.')
+  await tab.text('No se pudo actualizar la lista.')
+  await tab.click('Reintentar')
+  await tab.text('Estado: Pausado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('no se pudo actualizar la lista')), false)
+})
+
+component('US 10.3 guardado sin confirmación conserva el borrador', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: {
+    getPropertyForEditing: [success({ ...home, photos: ['https://example.com/one.jpg'], version: 5, can_edit: true })],
+    savePropertyEdit: [success({ id: 'home', version: 5 })],
+  },
+}, async (tab) => {
+  await tab.text('Editar inmueble')
+  await tab.fill('#property-title', 'Cambio local')
+  await tab.click('Guardar cambios')
+  await tab.text('El servidor no confirmó el guardado.')
+  assert.equal(await tab.evaluate(() => document.querySelector('#property-title').value), 'Cambio local')
+  assert.equal(await hasButton(tab, 'Consultar versión actual'), true)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Cambios guardados')), false)
+})
+
+component('US 10.3 guardado bloquea cambios y no duplica envíos', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: {
+    getPropertyForEditing: [success({ ...home, photos: ['https://example.com/one.jpg'], version: 5, can_edit: true })],
+    savePropertyEdit: [error(503, 'Error al guardar.', 'save')],
+  },
+}, async (tab) => {
+  await tab.text('Editar inmueble')
+  await tab.fill('#property-title', 'Cambio local')
+  await tab.evaluate(() => {
+    const form = document.querySelector('form')
+    form.requestSubmit()
+    form.requestSubmit()
+  })
+  await waitFor(async () => (await calls(tab, 'savePropertyEdit')).length === 1, 'guardado iniciado')
+  assert.equal(await disabled(tab, '#property-title'), true)
+  await release(tab, 'save')
+  await tab.text('Error al guardar.')
+  assert.equal(await tab.evaluate(() => document.querySelector('#property-title').value), 'Cambio local')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Cambios guardados')), false)
 })
 
 component('US 10.2 cancelar y validar fotografías sin guardar', 'PropertyEdit', {

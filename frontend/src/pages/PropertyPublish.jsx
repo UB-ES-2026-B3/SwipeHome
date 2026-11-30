@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { publishProperty, savePropertyEdit } from '../api/properties'
+import { getPropertyForEditing, publishProperty, savePropertyEdit } from '../api/properties'
 import { FormField } from '../components/FormField'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { PropertyDetails, PropertyGallery, PropertyPrice } from '../components/PropertyDetails'
 import {
   validatePhotoContent,
   validatePhotoSelection,
@@ -62,6 +63,11 @@ export function PropertyPublish({ property = null }) {
   const [processingPhotos, setProcessingPhotos] = useState(false)
   const [fieldErrors, setFieldErrors] = useState({})
   const [submitError, setSubmitError] = useState('')
+  const [conflict, setConflict] = useState(false)
+  const [currentProperty, setCurrentProperty] = useState(null)
+  const [currentError, setCurrentError] = useState('')
+  const [loadingCurrent, setLoadingCurrent] = useState(false)
+  const loadingCurrentRef = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const [published, setPublished] = useState(false)
   const submittingRef = useRef(false)
@@ -149,7 +155,7 @@ export function PropertyPublish({ property = null }) {
 
   async function submit(event) {
     event.preventDefault()
-    if (submittingRef.current) return
+    if (submittingRef.current || processingPhotosRef.current || loadingCurrentRef.current) return
 
     const validationErrors = validatePropertyFields(values)
     if (photos.length === 0) validationErrors.photos = 'Añade al menos una fotografía válida.'
@@ -165,18 +171,46 @@ export function PropertyPublish({ property = null }) {
         : await publishProperty(values, photos.map(({ file }) => file))
       if (!result.ok) {
         if (result.data?.errors) setFieldErrors(result.data.errors)
+        if (editing && result.status === 409) {
+          setConflict(true)
+          setCurrentProperty(null)
+          setSubmitError('El inmueble ha cambiado o ya no permite editarse. Tus cambios se conservan; consulta la versión actual antes de continuar.')
+          return
+        }
         setSubmitError(result.data?.error || (result.data?.errors && Object.values(result.data.errors).join(' ')) || (editing
           ? 'No se pudieron guardar los cambios. Revisa los datos e inténtalo de nuevo.'
           : serverErrorMessage(result.status)))
         return
       }
-      if (editing) navigate('/vendedor/inmuebles')
-      else setPublished(true)
+      if (editing && (result.data?.id !== property.id || !Number.isInteger(result.data?.version) ||
+          result.data.version <= property.version)) {
+        setConflict(true)
+        setSubmitError('El servidor no confirmó el guardado. Tus cambios se conservan; consulta el estado antes de reintentar.')
+        return
+      }
+      setPublished(true)
     } catch {
       setSubmitError('No se pudo conectar con el servidor. Tus datos y fotografías se conservan; inténtalo de nuevo.')
     } finally {
       submittingRef.current = false
       setSubmitting(false)
+    }
+  }
+
+  async function consultCurrent() {
+    if (loadingCurrentRef.current || submittingRef.current) return
+    loadingCurrentRef.current = true
+    setLoadingCurrent(true)
+    setCurrentError('')
+    try {
+      const result = await getPropertyForEditing(property.id)
+      if (!result.ok) throw new Error(result.data?.error || 'No se pudo consultar la versión actual.')
+      setCurrentProperty(result.data)
+    } catch (failure) {
+      setCurrentError(failure instanceof TypeError ? 'No hay conexión con el servidor.' : failure.message)
+    } finally {
+      loadingCurrentRef.current = false
+      setLoadingCurrent(false)
     }
   }
 
@@ -195,7 +229,7 @@ export function PropertyPublish({ property = null }) {
       <DashboardHeader />
       <header className="property-page__header">
         <button type="button" className="btn btn--ghost uniform-action dashboard-back-link property-page__back"
-          disabled={submitting || processingPhotos}
+          disabled={submitting || processingPhotos || loadingCurrent}
           onClick={() => navigate(editing ? '/vendedor/inmuebles' : '/vendedor/inicio')}>
           {editing ? 'Cancelar y volver a mis inmuebles' : 'Volver al inicio'}
         </button>
@@ -205,14 +239,14 @@ export function PropertyPublish({ property = null }) {
 
       {published ? (
         <section className="property-success" role="status" aria-live="polite">
-          <h2>¡Inmueble publicado!</h2>
-          <p>Tu publicación se ha enviado correctamente.</p>
-          <button type="button" className="register-form__submit" onClick={startAnotherListing}>
+          <h2>{editing ? 'Cambios guardados' : '¡Inmueble publicado!'}</h2>
+          <p>{editing ? 'Los cambios del inmueble se han guardado correctamente.' : 'Tu publicación se ha enviado correctamente.'}</p>
+          {!editing && <button type="button" className="register-form__submit" onClick={startAnotherListing}>
             Publicar otro inmueble
-          </button>
+          </button>}
           <button type="button" className="btn btn--ghost uniform-action dashboard-back-link"
-            onClick={() => navigate('/vendedor/inicio')}>
-            Volver al inicio
+            onClick={() => navigate(editing ? '/vendedor/inmuebles' : '/vendedor/inicio')}>
+            {editing ? 'Volver a mis inmuebles' : 'Volver al inicio'}
           </button>
         </section>
       ) : (
@@ -230,6 +264,7 @@ export function PropertyPublish({ property = null }) {
                 onChange={updateField}
                 error={fieldErrors[name]}
                 autoComplete="off"
+                disabled={submitting || loadingCurrent}
               >
                 {type === 'textarea' ? (
                   <textarea
@@ -241,6 +276,7 @@ export function PropertyPublish({ property = null }) {
                     aria-invalid={!!fieldErrors[name]}
                     aria-describedby={fieldErrors[name] ? `property-${name}-error` : undefined}
                     rows="4"
+                    disabled={submitting || loadingCurrent}
                   />
                 ) : null}
               </FormField>
@@ -258,6 +294,7 @@ export function PropertyPublish({ property = null }) {
                 value={values.shared_accommodation}
                 onChange={updateField}
                 aria-invalid={!!fieldErrors.shared_accommodation}
+                disabled={submitting || loadingCurrent}
               >
                 <option value="" disabled>Selecciona una opción</option>
                 <option value="Sí">Sí</option>
@@ -281,7 +318,7 @@ export function PropertyPublish({ property = null }) {
               accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
               multiple
               onChange={addPhotos}
-              disabled={submitting || processingPhotos}
+              disabled={submitting || processingPhotos || loadingCurrent}
             />
             {processingPhotos && <p role="status">Comprobando fotografías…</p>}
             {fieldErrors.photos && <p className="form-field__error" role="alert">{fieldErrors.photos}</p>}
@@ -301,16 +338,16 @@ export function PropertyPublish({ property = null }) {
                       type="button"
                       className="property-photos__remove"
                       onClick={() => removePhoto(photo.id)}
-                      disabled={submitting || processingPhotos}
+                      disabled={submitting || processingPhotos || loadingCurrent}
                       aria-label={`${photo.file && editing ? 'Descartar nueva' : 'Retirar'} fotografía ${index + 1}`}
                     >
                       {photo.file && editing ? 'Descartar nueva' : 'Retirar'}
                     </button>
                     <span>Fotografía {index + 1}{editing ? (photo.file ? ' · Nueva' : ' · Guardada') : ''}</span>
                     {editing && <div>
-                      <button type="button" disabled={index === 0 || submitting || processingPhotos}
+                      <button type="button" disabled={index === 0 || submitting || processingPhotos || loadingCurrent}
                         onClick={() => movePhoto(index, -1)} aria-label={`Mover fotografía ${index + 1} hacia delante`}>←</button>
-                      <button type="button" disabled={index === photos.length - 1 || submitting || processingPhotos}
+                      <button type="button" disabled={index === photos.length - 1 || submitting || processingPhotos || loadingCurrent}
                         onClick={() => movePhoto(index, 1)} aria-label={`Mover fotografía ${index + 1} hacia atrás`}>→</button>
                     </div>}
                   </li>
@@ -320,14 +357,34 @@ export function PropertyPublish({ property = null }) {
           </section>
 
           {submitError && <p className="register-form__server-error" role="alert">{submitError}</p>}
+          {conflict && (
+            <section aria-label="Versión actual del inmueble">
+              <button type="button" className="btn btn--ghost" disabled={submitting || loadingCurrent || processingPhotos}
+                onClick={consultCurrent}>{loadingCurrent ? 'Consultando…' : 'Consultar versión actual'}</button>
+              {currentError && <p role="alert">{currentError}</p>}
+              {currentProperty && (
+                <article className="property-card">
+                  <PropertyGallery property={currentProperty} />
+                  <div className="property-card__body">
+                    <h2>{currentProperty.title}</h2>
+                    <p>Versión actual: {currentProperty.version}</p>
+                    <p>Estado: {({ ACTIVE: 'Activo', PAUSED: 'Pausado', CLOSED: 'Cerrado' })[currentProperty.availability] || currentProperty.availability}</p>
+                    {currentProperty.has_pending_proposal && <p>Hay una propuesta pendiente.</p>}
+                    <p><PropertyPrice value={currentProperty.price} monthly /></p>
+                    <PropertyDetails property={currentProperty} monthly showPrice={false} />
+                  </div>
+                </article>
+              )}
+            </section>
+          )}
           <button
             type="submit"
             className="register-form__submit"
-            disabled={submitting || processingPhotos}
+            disabled={submitting || processingPhotos || loadingCurrent}
           >
             {submitting ? (editing ? 'Guardando…' : 'Publicando…') : processingPhotos ? 'Comprobando fotografías…' : editing ? 'Guardar cambios' : 'Publicar inmueble'}
           </button>
-          {editing && <button type="button" className="btn btn--ghost" disabled={submitting || processingPhotos}
+          {editing && <button type="button" className="btn btn--ghost" disabled={submitting || processingPhotos || loadingCurrent}
             onClick={() => navigate('/vendedor/inmuebles')}>Cancelar</button>}
         </form>
       )}

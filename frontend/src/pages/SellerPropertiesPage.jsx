@@ -45,6 +45,7 @@ export function SellerPropertiesPage() {
   const [items, setItems] = useState([])
   const [status, setStatus] = useState('loading')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [filter, setFilter] = useState('ALL')
   const [page, setPage] = useState(1)
   const [busy, setBusy] = useState(false)
@@ -60,10 +61,12 @@ export function SellerPropertiesPage() {
       if (!Array.isArray(result.data?.items)) throw new Error('La respuesta de inmuebles no es válida.')
       setItems(result.data.items)
       setStatus('ready')
+      return true
     } catch (failure) {
       if (signal?.aborted) return
       setError(failure instanceof TypeError ? 'No hay conexión con el servidor. Inténtalo de nuevo.' : failure.message)
       setStatus('error')
+      return false
     }
   }, [])
 
@@ -76,19 +79,32 @@ export function SellerPropertiesPage() {
     }
   }, [load])
 
-  async function perform(request) {
+  async function perform(request, action, property) {
     if (busyRef.current) return false
     busyRef.current = true
     setBusy(true)
     setError('')
+    setNotice('')
     try {
       const result = await request()
       if (!result.ok) {
         const fields = result.data?.errors
-        throw new Error(result.data?.error || (fields && Object.values(fields).join(' ')) || 'No se pudo completar la operación.')
+        throw new Error(result.status === 409
+          ? 'El anuncio ha cambiado o ya no permite esta acción. Actualiza la lista antes de continuar.'
+          : result.data?.error || (fields && Object.values(fields).join(' ')) || 'No se pudo completar la operación.')
       }
-      await load()
-      return true
+      const expectedState = { pausar: 'PAUSED', reactivar: 'ACTIVE', retirar: 'CLOSED' }[action]
+      if (result.data?.id !== property.id || result.data?.availability !== expectedState ||
+          !Number.isInteger(result.data?.version) || result.data.version <= property.version) {
+        throw new Error('El servidor no confirmó el resultado de la operación. Actualiza la lista para comprobar el estado.')
+      }
+      const refreshed = await load()
+      if (refreshed) {
+        setNotice({ pausar: 'Inmueble pausado.', reactivar: 'Inmueble reactivado.', retirar: 'Inmueble retirado; su historial se conserva.' }[action])
+      } else {
+        setNotice('La operación fue confirmada, pero no se pudo actualizar la lista. Reinténtalo para consultar el estado actual.')
+      }
+      return refreshed
     } catch (failure) {
       setError(failure instanceof TypeError ? 'No hay conexión con el servidor. Inténtalo de nuevo.' : failure.message)
       return false
@@ -99,8 +115,9 @@ export function SellerPropertiesPage() {
   }
 
   function act(property, action) {
-    if (action === 'retirar' && !window.confirm('¿Quieres retirar este inmueble? No se podrá reactivar.')) return
-    perform(() => changePropertyAvailability(property.id, action, property.version))
+    if (busyRef.current) return
+    if (action === 'retirar' && !window.confirm(`¿Quieres retirar «${property.title}»? El anuncio se cerrará, no podrá reactivarse y conservará su historial.`)) return
+    perform(() => changePropertyAvailability(property.id, action, property.version), action, property)
   }
 
   const filtered = filter === 'ALL' ? items : items.filter((item) => item.availability === filter)
@@ -126,9 +143,10 @@ export function SellerPropertiesPage() {
           </select>
         </label>
         {status === 'loading' && <p role="status">Cargando inmuebles…</p>}
+        {notice && <p role="status">{notice}</p>}
         {error && <div className="seller-dashboard__message--error" role="alert">
           <p>{error}</p>
-          <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => load()}>
+          <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => { setNotice(''); load() }}>
             {status === 'error' ? 'Reintentar' : 'Actualizar lista'}
           </button>
         </div>}
