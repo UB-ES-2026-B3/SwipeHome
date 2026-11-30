@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { publishProperty } from '../api/properties'
+import { publishProperty, savePropertyEdit } from '../api/properties'
 import { FormField } from '../components/FormField'
 import { DashboardHeader } from '../components/DashboardHeader'
 import {
@@ -46,10 +46,18 @@ function serverErrorMessage(status) {
   return 'No se pudo publicar el inmueble. Comprueba tu conexión e inténtalo de nuevo.'
 }
 
-export function PropertyPublish() {
+export function PropertyPublish({ property = null }) {
   const navigate = useNavigate()
-  const [values, setValues] = useState(INITIAL_VALUES)
-  const [photos, setPhotos] = useState([])
+  const editing = property !== null
+  const [values, setValues] = useState(() => editing
+    ? Object.fromEntries(Object.keys(INITIAL_VALUES).map((field) => [
+      field,
+      field === 'shared_accommodation' ? (property[field] ? 'Sí' : 'No') : String(property[field] ?? ''),
+    ]))
+    : INITIAL_VALUES)
+  const [photos, setPhotos] = useState(() => editing
+    ? property.photos.map((preview, index) => ({ id: `existing-${index}`, preview }))
+    : [])
   const [photoErrors, setPhotoErrors] = useState([])
   const [processingPhotos, setProcessingPhotos] = useState(false)
   const [fieldErrors, setFieldErrors] = useState({})
@@ -65,7 +73,7 @@ export function PropertyPublish() {
   }, [photos])
 
   useEffect(
-    () => () => photosRef.current.forEach(({ preview }) => URL.revokeObjectURL(preview)),
+    () => () => photosRef.current.forEach(({ preview, file }) => { if (file) URL.revokeObjectURL(preview) }),
     [],
   )
 
@@ -125,8 +133,18 @@ export function PropertyPublish() {
 
   function removePhoto(id) {
     const photo = photos.find((item) => item.id === id)
-    if (photo) URL.revokeObjectURL(photo.preview)
+    if (photo?.file) URL.revokeObjectURL(photo.preview)
     setPhotos((current) => current.filter((item) => item.id !== id))
+  }
+
+  function movePhoto(index, delta) {
+    setPhotos((current) => {
+      const next = [...current]
+      const target = index + delta
+      if (target < 0 || target >= next.length) return current
+      ;[next[index], next[target]] = [next[target], next[index]]
+      return next
+    })
   }
 
   async function submit(event) {
@@ -142,12 +160,18 @@ export function PropertyPublish() {
     submittingRef.current = true
     setSubmitting(true)
     try {
-      const result = await publishProperty(values, photos.map(({ file }) => file))
+      const result = editing
+        ? await savePropertyEdit(property.id, values, photos, property.version)
+        : await publishProperty(values, photos.map(({ file }) => file))
       if (!result.ok) {
-        setSubmitError(serverErrorMessage(result.status))
+        if (result.data?.errors) setFieldErrors(result.data.errors)
+        setSubmitError(result.data?.error || (result.data?.errors && Object.values(result.data.errors).join(' ')) || (editing
+          ? 'No se pudieron guardar los cambios. Revisa los datos e inténtalo de nuevo.'
+          : serverErrorMessage(result.status)))
         return
       }
-      setPublished(true)
+      if (editing) navigate('/vendedor/inmuebles')
+      else setPublished(true)
     } catch {
       setSubmitError('No se pudo conectar con el servidor. Tus datos y fotografías se conservan; inténtalo de nuevo.')
     } finally {
@@ -171,10 +195,11 @@ export function PropertyPublish() {
       <DashboardHeader />
       <header className="property-page__header">
         <button type="button" className="btn btn--ghost uniform-action dashboard-back-link property-page__back"
-          onClick={() => navigate('/vendedor/inicio')}>
-          Volver al inicio
+          disabled={submitting || processingPhotos}
+          onClick={() => navigate(editing ? '/vendedor/inmuebles' : '/vendedor/inicio')}>
+          {editing ? 'Cancelar y volver a mis inmuebles' : 'Volver al inicio'}
         </button>
-        <h1 className="property-page__title">Publicar inmueble</h1>
+        <h1 className="property-page__title">{editing ? 'Editar inmueble' : 'Publicar inmueble'}</h1>
         <p className="property-page__subtitle">Completa los datos y añade fotografías del inmueble.</p>
       </header>
 
@@ -277,11 +302,17 @@ export function PropertyPublish() {
                       className="property-photos__remove"
                       onClick={() => removePhoto(photo.id)}
                       disabled={submitting || processingPhotos}
-                      aria-label={`Retirar fotografía ${index + 1}`}
+                      aria-label={`${photo.file && editing ? 'Descartar nueva' : 'Retirar'} fotografía ${index + 1}`}
                     >
-                      Retirar
+                      {photo.file && editing ? 'Descartar nueva' : 'Retirar'}
                     </button>
-                    <span>Fotografía {index + 1}</span>
+                    <span>Fotografía {index + 1}{editing ? (photo.file ? ' · Nueva' : ' · Guardada') : ''}</span>
+                    {editing && <div>
+                      <button type="button" disabled={index === 0 || submitting || processingPhotos}
+                        onClick={() => movePhoto(index, -1)} aria-label={`Mover fotografía ${index + 1} hacia delante`}>←</button>
+                      <button type="button" disabled={index === photos.length - 1 || submitting || processingPhotos}
+                        onClick={() => movePhoto(index, 1)} aria-label={`Mover fotografía ${index + 1} hacia atrás`}>→</button>
+                    </div>}
                   </li>
                 ))}
               </ul>
@@ -294,8 +325,10 @@ export function PropertyPublish() {
             className="register-form__submit"
             disabled={submitting || processingPhotos}
           >
-            {submitting ? 'Publicando…' : processingPhotos ? 'Comprobando fotografías…' : 'Publicar inmueble'}
+            {submitting ? (editing ? 'Guardando…' : 'Publicando…') : processingPhotos ? 'Comprobando fotografías…' : editing ? 'Guardar cambios' : 'Publicar inmueble'}
           </button>
+          {editing && <button type="button" className="btn btn--ghost" disabled={submitting || processingPhotos}
+            onClick={() => navigate('/vendedor/inmuebles')}>Cancelar</button>}
         </form>
       )}
     </main>

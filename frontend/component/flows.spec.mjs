@@ -130,31 +130,6 @@ component('US 10.1 error, reintento y lista vacía', 'SellerPropertiesPage', {
   assert.equal(await tab.evaluate(() => document.querySelector('a[href="/publicar"]').textContent), 'Publicar inmueble')
 })
 
-component('US 10.1 edición y conflicto de versión', 'SellerPropertiesPage', {
-  path: '/vendedor/inmuebles',
-  role: 'SELLER',
-  replies: {
-    getMyProperties: [
-      success({ items: [{ ...home, version: 3, can_edit: true, can_pause: true, can_withdraw: true }] }),
-      success({ items: [{ ...home, title: 'Título actualizado', version: 4, can_edit: true, can_pause: true, can_withdraw: true }] }),
-    ],
-    updateMyProperty: [error(409, 'El anuncio ha cambiado.'), success({ version: 4 })],
-  },
-}, async (tab) => {
-  await tab.text(home.title)
-  await tab.click('Editar título')
-  await tab.fill('#title-home', 'Título actualizado')
-  await tab.click('Guardar título')
-  await tab.text('El anuncio ha cambiado.')
-  assert.equal(await tab.evaluate(() => document.querySelector('#title-home').value), 'Título actualizado')
-  await tab.click('Guardar título')
-  await tab.text('Título actualizado')
-  assert.deepEqual(await calls(tab, 'updateMyProperty'), [
-    ['home', { title: 'Título actualizado', version: 3 }],
-    ['home', { title: 'Título actualizado', version: 3 }],
-  ])
-})
-
 component('US 10.1 reactivación y retirada', 'SellerPropertiesPage', {
   path: '/vendedor/inmuebles',
   role: 'SELLER',
@@ -175,6 +150,83 @@ component('US 10.1 reactivación y retirada', 'SellerPropertiesPage', {
   assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [
     ['home', 'reactivar', 2], ['home', 'retirar', 3],
   ])
+})
+
+component('US 10.2 edición conserva cambios, orden y errores', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: {
+    getPropertyForEditing: [success({ ...home, photos: ['https://example.com/one.jpg', 'https://example.com/two.jpg'], version: 3, can_edit: true })],
+    savePropertyEdit: [error(409, 'El anuncio ha cambiado.'), success({ version: 4 })],
+  },
+}, async (tab) => {
+  await tab.text('Editar inmueble')
+  assert.equal(await tab.evaluate(() => document.querySelector('#property-city').value), 'Barcelona')
+  assert.equal(await tab.evaluate(() => document.querySelector('#property-shared_accommodation').value), 'No')
+  await tab.fill('#property-title', 'Piso reformado')
+  await tab.evaluate(() => {
+    const input = document.querySelector('#property-photos-input')
+    const files = new DataTransfer()
+    files.items.add(new File([new Uint8Array([0xff, 0xd8, 0xff, 0x00])], 'new.jpg', { type: 'image/jpeg' }))
+    input.files = files.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.text('Fotografía 3 · Nueva')
+  await tab.click('Mover fotografía 3 hacia delante')
+  await tab.click('Mover fotografía 2 hacia delante')
+  await tab.click('Retirar fotografía 3')
+  await tab.click('Guardar cambios')
+  await tab.text('El anuncio ha cambiado.')
+  assert.equal(await tab.evaluate(() => document.querySelector('#property-title').value), 'Piso reformado')
+  assert.deepEqual(await tab.evaluate(() => {
+    const [, values, photos, version] = window.qa.calls.find((call) => call.name === 'savePropertyEdit').args
+    return { title: values.title, photos: photos.map((photo) => photo.file ? photo.file.name : photo.preview), version }
+  }), { title: 'Piso reformado', photos: ['new.jpg', 'https://example.com/one.jpg'], version: 3 })
+  await tab.click('Guardar cambios')
+  await tab.text('Lista de inmuebles')
+})
+
+component('US 10.2 cancelar y validar fotografías sin guardar', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: { getPropertyForEditing: [success({ ...home, photos: ['https://example.com/one.jpg'], version: 1, can_edit: true })] },
+}, async (tab) => {
+  await tab.text('Editar inmueble')
+  await tab.evaluate(() => {
+    const input = document.querySelector('#property-photos-input')
+    const files = new DataTransfer()
+    files.items.add(new File([new Uint8Array([0xff, 0xd8, 0xff])], 'new.jpg', { type: 'image/jpeg' }))
+    input.files = files.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.text('Fotografía 2 · Nueva')
+  await tab.click('Descartar nueva fotografía 2')
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('.property-photos__item').length), 1)
+  await tab.click('Retirar fotografía 1')
+  await tab.click('Guardar cambios')
+  await tab.text('Añade al menos una fotografía válida.')
+  assert.equal((await calls(tab, 'savePropertyEdit')).length, 0)
+  await tab.click('Cancelar')
+  await tab.text('Lista de inmuebles')
+  assert.equal((await calls(tab, 'savePropertyEdit')).length, 0)
+})
+
+component('US 10.2 anuncio cerrado no se puede editar', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: { getPropertyForEditing: [success({ ...home, availability: 'CLOSED', can_edit: false })] },
+}, async (tab) => {
+  await tab.text('Este inmueble no se puede editar')
+  assert.equal(await tab.evaluate(() => Boolean(document.querySelector('form'))), false)
+})
+
+component('US 10.2 bloqueo por propuesta o cierre', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: { getPropertyForEditing: [success({ ...home, can_edit: false, has_pending_proposal: true })] },
+}, async (tab) => {
+  await tab.text('Este inmueble no se puede editar')
+  assert.equal(await tab.evaluate(() => Boolean(document.querySelector('form'))), false)
 })
 
 component('US 5.8 interés pendiente y confirmación incoherente reintentable', 'BuyerHome', {

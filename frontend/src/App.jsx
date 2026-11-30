@@ -6,6 +6,7 @@ import { BuyerProposalsPage } from './pages/BuyerProposalsPage'
 import { LandingPage } from './pages/LandingPage'
 import { LoginPage } from './pages/LoginPage'
 import { PropertyPublish } from './pages/PropertyPublish'
+import { PropertyEdit } from './pages/PropertyEdit'
 import { NotificationsPage } from './pages/NotificationsPage'
 import { ProfilePage } from './pages/ProfilePage'
 import { RegisterPage } from './pages/RegisterPage'
@@ -85,6 +86,14 @@ export default function App() {
         element={
           <PrivateRoute requiredRole="SELLER">
             <SellerPropertiesPage />
+          </PrivateRoute>
+        }
+      />
+      <Route
+        path="/vendedor/inmuebles/:propertyId/editar"
+        element={
+          <PrivateRoute requiredRole="SELLER">
+            <PropertyEdit />
           </PrivateRoute>
         }
       />

@@ -45,12 +45,27 @@ export function getMyProperties(signal) {
   return authenticatedRequest('/api/inmuebles/mios', { method: 'GET', signal })
 }
 
-export function updateMyProperty(propertyId, changes) {
-  return authenticatedRequest(`/api/inmuebles/${encodeURIComponent(propertyId)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(changes),
+export function getPropertyForEditing(propertyId, signal) {
+  return authenticatedRequest(`/api/inmuebles/${encodeURIComponent(propertyId)}/gestion`, { method: 'GET', signal })
+}
+
+export function savePropertyEdit(propertyId, values, photos, version) {
+  const form = new FormData()
+  for (const [name, value] of Object.entries(values)) form.append(name, value)
+  form.append('version', version)
+  const existing = []
+  let newIndex = 0
+  const order = photos.map((photo) => {
+    if (photo.file) {
+      form.append('photos', photo.file)
+      return { type: 'new', index: newIndex++ }
+    }
+    existing.push(photo.preview)
+    return { type: 'existing', index: existing.length - 1 }
   })
+  form.append('existing_photos', JSON.stringify(existing))
+  form.append('photo_order', JSON.stringify(order))
+  return authenticatedRequest(`/api/inmuebles/${encodeURIComponent(propertyId)}`, { method: 'PATCH', body: form })
 }
 
 export function changePropertyAvailability(propertyId, action, version) {

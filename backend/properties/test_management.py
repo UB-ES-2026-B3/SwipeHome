@@ -94,6 +94,100 @@ class ManagementHttpTests(SimpleTestCase):
             {"active": "ACTIVE", "paused": "PAUSED", "closed": "CLOSED"},
         )
 
+    def test_photo_order_is_validated_and_passed_to_update(self):
+        from django.test.client import encode_multipart, BOUNDARY, MULTIPART_CONTENT
+
+        current = listing(seller_uid="seller", photos=["https://example.com/old.jpg"])
+        order = [{"type": "new", "index": 0}, {"type": "existing", "index": 0}]
+        def request(order_value):
+            body = encode_multipart(BOUNDARY, {
+                "version": "1", "existing_photos": json.dumps(current["photos"]),
+                "photo_order": json.dumps(order_value), "photos": make_test_image(),
+            })
+            return self.client.patch("/api/inmuebles/home1", body, content_type=MULTIPART_CONTENT,
+                                     HTTP_AUTHORIZATION="Bearer token")
+
+        with patch.object(repo, "get_listing", return_value=current), \
+             patch.object(repo, "update_listing_full", return_value=current) as update:
+            response = request(order)
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(update.call_args.kwargs["photo_order"], order)
+            for invalid in (
+                [{"type": "new", "index": 0}, {"type": "new", "index": 0}],
+                [{"type": "new", "index": 1}, {"type": "existing", "index": 0}],
+                [{"type": "new", "index": True}, {"type": "existing", "index": 0}],
+            ):
+                self.assertEqual(request(invalid).status_code, 400)
+            self.assertEqual(update.call_count, 1)
+
+    def test_edit_can_replace_every_existing_photo(self):
+        from django.test.client import encode_multipart, BOUNDARY, MULTIPART_CONTENT
+
+        current = listing(seller_uid="seller", photos=["old-1"], version=1)
+        body = encode_multipart(BOUNDARY, {
+            "version": "1", "existing_photos": "[]", "photos": make_test_image(),
+            "photo_order": json.dumps([{"type": "new", "index": 0}]),
+        })
+        with patch.object(repo, "get_listing", return_value=current), \
+             patch.object(repo, "update_listing_full", return_value=current) as update:
+            response = self.client.patch("/api/inmuebles/home1", body, content_type=MULTIPART_CONTENT,
+                                         HTTP_AUTHORIZATION="Bearer token")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(update.call_args.kwargs["retained_photos"], [])
+
+    def test_mixed_photo_order_is_persisted_and_only_removed_photos_cleaned(self):
+        listing_data = {"seller_uid": "seller", "published": True, "availability": "ACTIVE",
+                        "photos": ["old-1", "old-2"], "version": 1}
+        client = MagicMock()
+        client.collection.return_value.document.return_value.get.return_value.to_dict.return_value = {}
+        ref = MagicMock()
+        transaction = MagicMock()
+        blob = MagicMock(url="new-1")
+        container = MagicMock()
+        container.get_blob_client.return_value = blob
+        order = [{"type": "new", "index": 0}, {"type": "existing", "index": 0}]
+        with patch.object(repo, "get_container_client", return_value=container), \
+             patch.object(repo, "_selection_client", return_value=client), \
+             patch.object(repo, "_owned_listing", return_value=(ref, listing_data)), \
+             patch.object(repo, "_run_selection_transaction", side_effect=lambda _, fn: fn(transaction)), \
+             patch.object(repo, "get_listing", return_value=listing_data), \
+             patch.object(repo, "_cleanup_removed_blob") as cleanup:
+            repo.update_listing_full("seller", "home", {}, new_photos=[make_test_image()],
+                                     retained_photos=["old-2"], expected_version=1,
+                                     provided_fields=set(), photo_order=order)
+        update = transaction.update.call_args.args[1]
+        self.assertEqual(update["photos"], ["new-1", "old-2"])
+        cleanup.assert_called_once_with("old-1")
+
+    def test_edit_http_saves_interleaved_photos(self):
+        from django.test.client import encode_multipart, BOUNDARY, MULTIPART_CONTENT
+
+        current = listing(seller_uid="seller", photos=["old-1", "old-2"], version=1)
+        transaction = MagicMock()
+        client = MagicMock()
+        client.collection.return_value.document.return_value.get.return_value.to_dict.return_value = {}
+        container = MagicMock()
+        container.get_blob_client.return_value = MagicMock(url="new-1")
+        body = encode_multipart(BOUNDARY, {
+            "version": "1", "title": "Título nuevo",
+            "existing_photos": json.dumps(["old-2"]),
+            "photo_order": json.dumps([{"type": "new", "index": 0}, {"type": "existing", "index": 0}]),
+            "photos": make_test_image(),
+        })
+        with patch.object(repo, "get_listing", return_value=current), \
+             patch.object(repo, "get_container_client", return_value=container), \
+             patch.object(repo, "_selection_client", return_value=client), \
+             patch.object(repo, "_owned_listing", return_value=(MagicMock(), current)), \
+             patch.object(repo, "_run_selection_transaction", side_effect=lambda _, fn: fn(transaction)), \
+             patch.object(repo, "_cleanup_removed_blob") as cleanup:
+            response = self.client.patch("/api/inmuebles/home1", body, content_type=MULTIPART_CONTENT,
+                                         HTTP_AUTHORIZATION="Bearer token")
+        self.assertEqual(response.status_code, 200, response.content)
+        changes = transaction.update.call_args.args[1]
+        self.assertEqual(changes["title"], "Título nuevo")
+        self.assertEqual(changes["photos"], ["new-1", "old-2"])
+        cleanup.assert_called_once_with("old-1")
+
     def test_invalid_document_ids_and_not_found(self):
         for invalid_id in ("a" * 1501, ".", ".."):
             res = self.request("get", f"/api/inmuebles/{invalid_id}/gestion")

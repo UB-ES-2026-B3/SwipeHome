@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { changePropertyAvailability, getMyProperties, updateMyProperty } from '../api/properties'
+import { changePropertyAvailability, getMyProperties } from '../api/properties'
 import { DashboardHeader } from '../components/DashboardHeader'
 import { PropertyDetails, PropertyGallery, PropertyPrice } from '../components/PropertyDetails'
 
@@ -8,15 +8,7 @@ const PAGE_SIZE = 6
 const statusLabels = { ACTIVE: 'Activo', PAUSED: 'Pausado', CLOSED: 'Cerrado' }
 const closureLabels = { WITHDRAWN: 'Retirado por el propietario', RENTED: 'Alquiler acordado' }
 
-function PropertyCard({ property, busy, onAction, onEdit }) {
-  const [editing, setEditing] = useState(false)
-  const [title, setTitle] = useState(property.title)
-
-  async function submit(event) {
-    event.preventDefault()
-    if (await onEdit(property, title)) setEditing(false)
-  }
-
+function PropertyCard({ property, busy, onAction }) {
   return (
     <article className="property-card seller-properties__card">
       <PropertyGallery property={property} coverOnly />
@@ -34,8 +26,9 @@ function PropertyCard({ property, busy, onAction, onEdit }) {
           <PropertyDetails property={property} monthly showPrice={false} />
         </details>
         <div className="seller-matches__actions" aria-label={`Gestión de ${property.title}`}>
-          <button type="button" className="btn btn--ghost" disabled={!property.can_edit || busy}
-            onClick={() => { setTitle(property.title); setEditing(!editing) }}>Editar título</button>
+          {property.can_edit && !busy
+            ? <Link className="btn btn--ghost" to={`/vendedor/inmuebles/${encodeURIComponent(property.id)}/editar`}>Editar inmueble</Link>
+            : <button type="button" className="btn btn--ghost" disabled>Editar inmueble</button>}
           <button type="button" className="btn btn--ghost" disabled={!property.can_pause || busy}
             onClick={() => onAction(property, 'pausar')}>Pausar</button>
           <button type="button" className="btn btn--ghost" disabled={!property.can_reactivate || busy}
@@ -43,14 +36,6 @@ function PropertyCard({ property, busy, onAction, onEdit }) {
           <button type="button" className="btn btn--ghost" disabled={!property.can_withdraw || busy}
             onClick={() => onAction(property, 'retirar')}>Retirar</button>
         </div>
-        {editing && property.can_edit && (
-          <form className="seller-properties__edit" onSubmit={submit}>
-            <label htmlFor={`title-${property.id}`}>Título del inmueble</label>
-            <input id={`title-${property.id}`} value={title} onChange={(event) => setTitle(event.target.value)} required />
-            <button type="submit" className="btn btn--ghost" disabled={busy}>Guardar título</button>
-            <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => setEditing(false)}>Cancelar</button>
-          </form>
-        )}
       </div>
     </article>
   )
@@ -154,8 +139,7 @@ export function SellerPropertiesPage() {
           <>
             <div className="seller-properties__grid">
               {visible.map((property) => (
-                <PropertyCard key={property.id} property={property} busy={busy} onAction={act}
-                  onEdit={(item, title) => perform(() => updateMyProperty(item.id, { title, version: item.version }))} />
+                <PropertyCard key={property.id} property={property} busy={busy} onAction={act} />
               ))}
             </div>
             {pages > 1 && <nav className="seller-properties__pagination" aria-label="Paginación de inmuebles">
