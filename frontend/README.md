@@ -60,6 +60,18 @@ Son las mismas que ejecuta el CI.
 
 ## Publicación de inmuebles (US3-8)
 
+El vendedor también puede consultar `/vendedor/inmuebles` desde «Mis inmuebles».
+La lista muestra los estados y motivos de cierre, permite filtrar y pagina en el
+navegador los resultados de `GET /api/inmuebles/mios`. La edición reutiliza el
+formulario de publicación y permite conservar, añadir, retirar y ordenar fotos.
+Guardar envía la versión y el orden de las fotos; cancelar no modifica el
+anuncio. Una propuesta pendiente o un anuncio cerrado bloquean su edición.
+Si el servidor devuelve un conflicto, el formulario conserva los cambios y
+permite consultar la versión actual sin reemplazarlos ni guardar automáticamente.
+Pausar, reactivar y retirar muestran el resultado confirmado; retirar exige
+confirmación e informa de que el historial se conserva. La API sigue usando
+el token Firebase Bearer del proyecto, sin sesión por cookies ni token CSRF Django.
+
 El vendedor abre `/publicar` desde «Publicar» en su inicio. La ruta exige rol
 `SELLER`; a un `BUYER` se le redirige a su inicio. El formulario envía los campos
 y las fotografías con `FormData` a `POST /api/inmuebles`, autenticando con el ID

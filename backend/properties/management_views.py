@@ -109,6 +109,7 @@ def edit_listing(request, listing_id):
     expected_version = None
     new_photos = None
     retained_photos = None
+    photo_order = None
     existing_edit_data = None
     provided_fields = None
 
@@ -226,6 +227,26 @@ def edit_listing(request, listing_id):
             retained_photos = []
 
         new_photos = photo_uploads(files_data)
+        if "photo_order" in data:
+            try:
+                photo_order = json.loads(data["photo_order"])
+            except (ValueError, TypeError):
+                raise InvalidInput("Orden de fotografías inválido.")
+            if not isinstance(photo_order, list) or retained_photos is None:
+                raise InvalidInput("Orden de fotografías inválido.")
+            expected = {
+                *(("existing", index) for index in range(len(retained_photos))),
+                *(("new", index) for index in range(len(new_photos))),
+            }
+            parsed = []
+            for item in photo_order:
+                if (not isinstance(item, dict) or set(item) != {"type", "index"}
+                        or item["type"] not in ("existing", "new")
+                        or isinstance(item["index"], bool) or not isinstance(item["index"], int)):
+                    raise InvalidInput("Orden de fotografías inválido.")
+                parsed.append((item["type"], item["index"]))
+            if len(parsed) != len(expected) or set(parsed) != expected:
+                raise InvalidInput("Orden de fotografías inválido.")
         errors = {}
         if new_photos:
             photo_errs = validate_photos(new_photos)
@@ -279,6 +300,7 @@ def edit_listing(request, listing_id):
         values,
         new_photos=new_photos,
         retained_photos=retained_photos,
+        photo_order=photo_order,
         expected_version=expected_version,
         provided_fields=provided_fields,
     )

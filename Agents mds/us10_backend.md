@@ -25,6 +25,13 @@ Los IDs del cuerpo no acreditan identidad ni propiedad.
 > `multipart/form-data` (campos + fotografías nuevas). Para PATCH multipart, Django no
 > rellena `request.POST/FILES` automáticamente; la vista usa `MultiPartParser` directamente.
 
+Para ordenar fotografías antiguas y nuevas conjuntamente, el PATCH multipart
+acepta `existing_photos` como array JSON de URLs conservadas, `photos` como
+archivos nuevos y `photo_order` como array JSON de objetos
+`{"type":"existing"|"new","index":N}`. Cada índice se refiere al orden de
+su grupo y debe aparecer exactamente una vez. Si no se envía `photo_order`,
+se conserva el comportamiento anterior: URLs conservadas seguidas de archivos nuevos.
+
 ### Respuesta de listado (`GET /api/inmuebles/mios`)
 
 ```json

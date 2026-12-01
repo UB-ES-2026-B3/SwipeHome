@@ -1318,7 +1318,9 @@ def get_seller_management_listings(uid):
     owned = []
     for snap in snapshots:
         d = snap.to_dict()
-        if d.get("published") is True and d.get("seller_uid") == uid:
+        if d.get("seller_uid") == uid and (
+            d.get("published") is True or listing_availability(d) in ("PAUSED", "CLOSED")
+        ):
             owned.append((snap.id, d))
     if not owned:
         return []
@@ -1454,6 +1456,7 @@ def update_listing_full(
     retained_photos=None,
     expected_version=None,
     provided_fields=None,
+    photo_order=None,
 ):
     uploaded_blobs = []
     new_photo_urls = []
@@ -1503,6 +1506,10 @@ def update_listing_full(
             final_photos = current_photos + new_photo_urls
         else:
             final_photos = current_photos
+
+        if photo_order is not None:
+            groups = {"existing": retained_photos, "new": new_photo_urls}
+            final_photos = [groups[item["type"]][item["index"]] for item in photo_order]
 
         if not final_photos:
             raise InvalidPhotos("El anuncio debe conservar al menos una fotografía válida.")

@@ -853,6 +853,17 @@ button { font-family: var(--font); cursor: pointer; border: none; background: no
   text-transform: uppercase;
 }
 .property-card__details dd { margin: 2px 0 0; font-weight: 700; }
+.seller-properties { max-width: 1200px; }
+.seller-properties__filter { display: flex; align-items: center; gap: var(--sp-2); margin: var(--sp-3) 0; }
+.seller-properties__filter select { padding: 8px; border: 1px solid var(--c-gray-400); border-radius: var(--r-input); font: inherit; }
+.seller-properties__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--sp-3); }
+.seller-properties__card { width: 100%; }
+.seller-properties__card .property-card__gallery img, .seller-properties__card .property-card__no-photo { height: 200px; }
+.seller-properties__card .property-card__body { overflow-wrap: anywhere; }
+.seller-properties__details { margin: var(--sp-2) 0; }
+.seller-properties__details summary { cursor: pointer; font-weight: 700; margin-bottom: var(--sp-2); }
+.seller-properties__card button:disabled { opacity: .45; cursor: not-allowed; }
+.seller-properties__pagination { display: flex; justify-content: center; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); }
 .property-card__actions {
   display: flex;
   justify-content: center;
