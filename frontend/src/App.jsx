@@ -3,6 +3,8 @@ import { useAuth } from './hooks/useAuth'
 import { BuyerHome } from './pages/BuyerHome'
 import { BuyerMatchesPage } from './pages/BuyerMatchesPage'
 import { BuyerProposalsPage } from './pages/BuyerProposalsPage'
+import { ConversationPage } from './pages/ConversationPage'
+import { ConversationsPage } from './pages/ConversationsPage'
 import { LandingPage } from './pages/LandingPage'
 import { LoginPage } from './pages/LoginPage'
 import { PropertyPublish } from './pages/PropertyPublish'
@@ -150,6 +152,23 @@ export default function App() {
         element={
           <PrivateRoute>
             <NotificationsPage />
+          </PrivateRoute>
+        }
+      />
+
+      <Route
+        path="/conversaciones"
+        element={
+          <PrivateRoute>
+            <ConversationsPage />
+          </PrivateRoute>
+        }
+      />
+      <Route
+        path="/conversaciones/:conversationId"
+        element={
+          <PrivateRoute>
+            <ConversationPage />
           </PrivateRoute>
         }
       />
