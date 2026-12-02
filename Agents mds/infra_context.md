@@ -82,6 +82,28 @@ US6.9 verificó el cliente de perfil/logout contra Auth Emulator, con API
 interceptada, en viewports de escritorio y móvil emulado. No se usó Firebase de
 producción ni un dispositivo físico; detalles en el README frontend.
 
+## CI (GitHub Actions) — 30 noviembre 2026
+
+`.github/workflows/ci.yml` se ejecuta en cada PR hacia `dev`, `main` o
+`release` y en cada push a `dev`. Ningún job usa secretos ni credenciales de
+producción: las suites de QA solo hablan con el proyecto demo
+`demo-swipehome-us4` y con la clave pública de Azurite.
+
+| Job | Qué ejecuta |
+|---|---|
+| Backend (Django) | `manage.py check` y `manage.py test accounts properties qa.test_environment` sin emuladores (las etiquetas de `BASE` en `backend/qa/run.py`). |
+| Frontend (React) | `npm test` (`tests/*.test.mjs`), lint y build. |
+| Integración (emuladores + Azurite) | `python -m qa.run --suite integration`: `BASE` más `properties.workflow_integration` con Auth, Firestore y Azurite. |
+| Componentes (Vite + Chromium) | `python -m qa.run --suite components`: `frontend/component/flows.spec.mjs` en Chrome headless. |
+| E2E (navegador) | `python -m qa.run --suite e2e`: `properties.workflow_e2e` y `properties.selection_e2e`. |
+| Docker (backend) | Construye la imagen, comprueba `/api/health` y el límite de 600 MB. |
+
+`backend/qa/run.py` es la única fuente de las etiquetas de cada suite y
+arranca y cierra los emuladores y Azurite; el YAML no las repite. Los tres
+jobs de QA no se cancelan entre sí si uno falla, tienen un límite de 25
+minutos y, si fallan, suben la carpeta `.qa/` (capturas, DOM y logs) como
+artefacto `qa-<suite>`.
+
 ## Azure (en migración) — 23 noviembre 2026
 
 Se prepara el repositorio para alojar SwipeHome en Azure (Azure for Students).
