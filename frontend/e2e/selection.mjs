@@ -69,7 +69,11 @@ const network = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 }
 
 async function sellerView(seller) {
   await open(seller, sellerPath)
-  await seller.click('Matches confirmados')
+  await seller.text('Matches confirmados')
+  await seller.keyboardClick('Pendientes')
+  await seller.key('ArrowRight', 39)
+  await waitFor(() => seller.evaluate(() =>
+    document.querySelector('#seller-tab-confirmed').getAttribute('aria-selected') === 'true'), 'pestaña Matches confirmados')
 }
 
 async function propose(seller, who = 'buyer') {
