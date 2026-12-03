@@ -11,7 +11,7 @@ from accounts import repository
 from accounts.authentication import firebase_role
 from accounts.pagination import InvalidQuery, page_result, parse_query, timestamp, valid_document_id
 from .serialization import listing_item
-from .validation import validate_property, FIELD_ALIASES
+from .validation import validate_property, FIELD_ALIASES, photo_uploads, validate_photos
 
 logger = logging.getLogger(__name__)
 SALT = "properties.proposals.v1"
@@ -36,6 +36,8 @@ def guarded(view):
             return JsonResponse({"error": "Recurso no encontrado."}, status=404)
         except repository.DecisionConflict:
             return JsonResponse({"error": "La operación es incompatible con el estado actual."}, status=409)
+        except repository.InvalidListing:
+            return JsonResponse({"error": "Las fotografías o los datos del anuncio no son válidos."}, status=400)
         except (InvalidInput, InvalidQuery):
             return JsonResponse({"error": "Los datos no son válidos."}, status=400)
         except Exception as error:
@@ -110,21 +112,104 @@ def proposal_resolution(request, proposal_id, action):
 
 
 @never_cache
-@require_http_methods(["PATCH"])
+@require_http_methods(["PATCH", "DELETE"])
 @firebase_role("SELLER")
 @guarded
 def edit_listing(request, listing_id):
     if not valid_document_id(listing_id):
         raise repository.ProposalNotFound()
-    data = body(request, FIELD_ALIASES)
-    values, errors = validate_property(data)
-    if errors:
-        return JsonResponse({"errors": errors}, status=400)
-    values["price_cents"] = int(values.pop("price") * 100)
-    values["surface_hundredths"] = int(values.pop("surface") * 100)
-    listing = repository.update_listing(request.user.uid, listing_id, values)
-    return JsonResponse(listing_item(listing_id, listing))
+    if request.method == "DELETE":
+        listing = repository.withdraw_listing(request.user.uid, listing_id)
+        return JsonResponse({
+            "id": listing_id,
+            "availability": repository.listing_availability(listing),
+            "closure_reason": listing.get("closure_reason"),
+        })
+    if request.content_type != "application/json":
+        raise InvalidInput()
+    try:
+        data = json.loads(request.body)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise InvalidInput() from None
+    if not isinstance(data, dict):
+        raise InvalidInput()
+    allowed_aliases = {alias for aliases in FIELD_ALIASES.values() for alias in aliases}
+    allowed = allowed_aliases | {"expected_version", "photos"}
+    if set(data) - allowed:
+        raise InvalidInput()
+    if "photos" in data:
+        if not isinstance(data["photos"], list):
+            raise InvalidInput()
+    if "expected_version" in data and type(data["expected_version"]) is not int:
+        raise InvalidInput()
+    photo_changes = data.pop("photos", None)
+    expected = data.pop("expected_version", None)
+    if expected is None:
+        raise InvalidInput()
+    if not data and photo_changes is None:
+        raise InvalidInput()
+    if data:
+        values, errors = validate_property(data)
+        if errors:
+            return JsonResponse({"errors": errors}, status=400)
+        values["price_cents"] = int(values.pop("price") * 100)
+        values["surface_hundredths"] = int(values.pop("surface") * 100)
+        changes = values
+    else:
+        changes = {}
+    if photo_changes is not None:
+        changes["photos"] = photo_changes
+    if expected is not None:
+        changes["expected_version"] = expected
+    listing = repository.update_listing(request.user.uid, listing_id, changes)
+    return JsonResponse({**listing_item(listing_id, listing), "edit_version": listing.get("edit_version", 1),
+                         "availability": repository.listing_availability(listing)})
 
+@never_cache
+@require_http_methods(["POST"])
+@firebase_role("SELLER")
+@guarded
+def edit_listing_photos(request, listing_id):
+    if not valid_document_id(listing_id):
+        raise repository.ProposalNotFound()
+    if not request.content_type.startswith("multipart/form-data"):
+        raise InvalidInput()
+    keep_urls = None
+    if "keep" in request.POST:
+        try:
+            keep_urls = json.loads(request.POST["keep"])
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise InvalidInput() from None
+    photos = photo_uploads(request.FILES)
+    if photos:
+        errors = validate_photos(photos)
+        if errors:
+            return JsonResponse({"errors": errors}, status=400)
+    try:
+        expected = int(request.POST["expected_version"]) if "expected_version" in request.POST else None
+    except (TypeError, ValueError):
+        raise InvalidInput()
+    if expected is None:
+        raise InvalidInput()
+    listing = repository.update_listing_photos(
+        request.user.uid, listing_id, keep_urls=keep_urls,
+        new_photos=photos, expected_version=expected)
+    return JsonResponse({**listing_item(listing_id, listing), "edit_version": listing.get("edit_version", 1),
+                         "availability": repository.listing_availability(listing)})
+
+@never_cache
+@require_http_methods(["DELETE"])
+@firebase_role("SELLER")
+@guarded
+def withdraw_listing(request, listing_id):
+    if not valid_document_id(listing_id):
+        raise repository.ProposalNotFound()
+    listing = repository.withdraw_listing(request.user.uid, listing_id)
+    return JsonResponse({
+        "id": listing_id,
+        "availability": repository.listing_availability(listing),
+        "closure_reason": listing.get("closure_reason"),
+    })
 
 @never_cache
 @require_http_methods(["PUT"])

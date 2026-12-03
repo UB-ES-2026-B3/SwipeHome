@@ -324,9 +324,18 @@ Los límites de fotografías del backlog (1–10, hasta 5 MB, JPEG/PNG/WebP) se 
 |---|---|---|
 | `/registro` | Formulario de registro US1 | ✅ Implementado |
 | `/login` | Pantalla de acceso; permanece abierta ante un login fallido. | ✅ Implementado; US2-7 verificada |
-| `/vendedor/inicio` | Destino de un Vendedor; incluye acceso «Publicar». | ✅ Implementado |
+| `/vendedor/inicio` | Destino de un Vendedor; lista anuncios propios con disponibilidad y acceso «Publicar». | ✅ Implementado |
 | `/comprador/inicio` | Destino de un Comprador tras registro o login exitoso. | ✅ Placeholder implementado |
 | Opción «Publicar» | Abre `/publicar` para un Vendedor autenticado. | ✅ Implementada y protegida en US3-8 |
+
+### US10.7 — disponibilidad en «Mis inmuebles»
+
+`SellerHome` presenta Disponible/En pausa/Cerrado y el motivo si está cerrado,
+usando el campo `availability` devuelto por `GET /api/inmuebles`. La cobertura
+de autorización, persistencia, pausa y reactivación es backend con Firestore
+Emulator. No se realizó una prueba visual de navegador para esta actualización;
+lint/build y los tests Node no equivalen a ella. Los criterios y resultados
+restantes están en [US10 backend](us10_backend.md) y [resultado.md](../resultado.md).
 
 ### Resultado de verificación integrada US2-7 (18 octubre 2026)
 
