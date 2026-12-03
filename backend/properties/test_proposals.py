@@ -8,12 +8,14 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.test import Client, SimpleTestCase
+from django.test.client import MULTIPART_CONTENT
 from firebase_admin import auth
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import firestore
 
 from accounts import repository as repo
 from properties.test_discovery import listing
+from properties.tests import jpeg
 
 
 class ProposalHttpTests(SimpleTestCase):
@@ -135,7 +137,10 @@ class ProposalFirestoreTests(SimpleTestCase):
             self.assertEqual(self.resolve(proposal, status, uid)["status"], status)
             self.resolve(proposal, status, uid)
             self.assertEqual(repo.listing_availability(repo.get_listing("home")), "PAUSED")
-            repo.update_listing("seller", "home", {"title": "Updated"})
+            current_version = repo.get_listing("home").get("edit_version", 1)
+            repo.update_listing("seller", "home", {
+                "title": "Updated", "expected_version": current_version,
+            })
         with self.assertRaises(repo.DecisionConflict):
             self.resolve(proposal)
         self.assertEqual(len(list(self.col("PROPOSALS").stream())), 2)
@@ -216,7 +221,7 @@ class ProposalFirestoreTests(SimpleTestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(self.request("post", "/api/propuestas", data=data).status_code, 200)
         proposal_id = response.json()["id"]
-        edit = {"title": "Changed", "street": "Street", "city": "Barcelona", "postal_code": "08001", "description": "Description", "price": "950.50", "surface": "65.50", "bedrooms": 2, "bathrooms": 1, "people": 3, "shared_accommodation": "No"}
+        edit = {"title": "Changed", "street": "Street", "city": "Barcelona", "postal_code": "08001", "description": "Description", "price": "950.50", "surface": "65.50", "bedrooms": 2, "bathrooms": 1, "people": 3, "shared_accommodation": "No", "expected_version": 1}
         self.assertEqual(self.request("patch", "/api/inmuebles/home", data=edit).status_code, 409)
         self.assertEqual(self.request("put", "/api/inmuebles/home/disponibilidad", data={"availability": "PAUSED"}).status_code, 409)
         path = "/api/propuestas/" + proposal_id + "/rechazar"
@@ -225,6 +230,221 @@ class ProposalFirestoreTests(SimpleTestCase):
         self.assertEqual(self.request("patch", "/api/inmuebles/home", data=edit).status_code, 200)
         self.assertEqual(self.request("put", "/api/inmuebles/home/disponibilidad", data={"availability": "PAUSED"}).status_code, 200)
         self.assertEqual(self.request("post", "/api/propuestas/" + proposal_id + "/aceptar", "buyer", {}).status_code, 409)
+
+    def test_edit_validation_photos_versions_pause_reactivation_and_withdrawal(self):
+        edit = {"title": "Changed", "street": "Street", "city": "Barcelona", "postal_code": "08001",
+                "description": "Description", "price": "950.50", "surface": "65.50",
+                "bedrooms": 2, "bathrooms": 1, "people": 3, "shared_accommodation": "No",
+                "expected_version": 1}
+        self.assertEqual(self.request("get", "/api/inmuebles", uid="seller-other").json()["properties"], [])
+        foreign_edit = self.request("patch", "/api/inmuebles/home", uid="seller-other",
+                                    data={**edit, "title": "Intrusion"})
+        self.assertEqual(foreign_edit.status_code, 404)
+        self.assertEqual(self.request("delete", "/api/inmuebles/home", uid="seller-other").status_code, 404)
+        self.assertEqual(repo.get_listing("home")["title"], "Piso luminoso")
+        invalid_values = {
+            "title": "", "street": "", "city": "", "postal_code": "", "description": "",
+            "price": "-1", "surface": "0", "bedrooms": -1, "bathrooms": 0,
+            "people": "no", "shared_accommodation": "unknown",
+        }
+        original = repo.get_listing("home")
+        for field, value in invalid_values.items():
+            invalid = {**edit, field: value}
+            response = self.request("patch", "/api/inmuebles/home", data=invalid)
+            self.assertEqual(response.status_code, 400, field)
+            self.assertEqual(repo.get_listing("home"), original, field)
+        first = self.request("patch", "/api/inmuebles/home", data=edit)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["edit_version"], 2)
+        refreshed = Client(enforce_csrf_checks=True).get(
+            "/api/inmuebles", HTTP_AUTHORIZATION="Bearer seller")
+        self.assertEqual(refreshed.status_code, 200)
+        saved = next(row for row in refreshed.json()["properties"] if row["id"] == "home")
+        self.assertEqual(saved["title"], "Changed")
+        self.assertEqual(saved["edit_version"], 2)
+        stale = self.request("patch", "/api/inmuebles/home", data={**edit, "title": "Stale", "expected_version": 1})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(repo.get_listing("home")["title"], "Changed")
+
+        photos = list(repo.get_listing("home")["photos"])
+        reordered = self.request("patch", "/api/inmuebles/home",
+                                 data={"photos": list(reversed(photos)), "expected_version": 2})
+        self.assertEqual(reordered.status_code, 200)
+        self.assertEqual(repo.get_listing("home")["photos"], list(reversed(photos)))
+        self.assertEqual(self.request("patch", "/api/inmuebles/home",
+                                     data={"photos": [], "expected_version": 3}).status_code, 400)
+
+        self.assertEqual(self.request("put", "/api/inmuebles/home/disponibilidad",
+                                      data={"availability": "PAUSED"}).status_code, 200)
+        self.assertNotIn("home", [row["id"] for row in self.request(
+            "get", "/api/inmuebles/explorar", uid="new").json()["items"]])
+        with self.assertRaises(repo.DecisionConflict):
+            repo.record_decision("old-buyer", "home", "LIKE", buyer_name="Old")
+        self.assertEqual(self.request("put", "/api/inmuebles/home/disponibilidad",
+                                      data={"availability": "ACTIVE"}).status_code, 200)
+        self.assertEqual(repo.listing_availability(repo.get_listing("home")), "ACTIVE")
+        self.assertIn("home", [row["id"] for row in self.request(
+            "get", "/api/inmuebles/explorar", uid="new").json()["items"]])
+
+        direct = self.request("delete", "/api/inmuebles/home")
+        self.assertEqual(direct.status_code, 200)
+        self.assertEqual(repo.listing_availability(repo.get_listing("home")), "CLOSED")
+        withdrawal_notices = [row.to_dict() for row in self.col("NOTIFICATIONS").stream()
+                              if row.to_dict()["type"] == "LISTING_WITHDRAWN"]
+        self.assertEqual([notice["recipient_uid"] for notice in withdrawal_notices], ["buyer"])
+        repeated = self.request("delete", "/api/inmuebles/home")
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(len([row for row in self.col("NOTIFICATIONS").stream()
+                              if row.to_dict()["type"] == "LISTING_WITHDRAWN"]), 1)
+        with self.assertRaises(repo.DecisionConflict):
+            repo.record_decision("late-buyer", "home", "LIKE", buyer_name="Late")
+        self.assertTrue(self.col("MATCHES").document(self.match).get().exists)
+
+    def test_withdrawal_notice_failure_rolls_back_and_retry_is_idempotent(self):
+        self.candidate("other")
+        with patch.object(repo, "_listing_status_notices", side_effect=RuntimeError("notice failure")):
+            with self.assertRaises(RuntimeError):
+                repo.withdraw_listing("seller", "home")
+        self.assertEqual(repo.listing_availability(repo.get_listing("home")), "ACTIVE")
+        self.assertEqual([row for row in self.col("NOTIFICATIONS").stream()
+                          if row.to_dict()["type"] == "LISTING_WITHDRAWN"], [])
+        repo.withdraw_listing("seller", "home")
+        repo.withdraw_listing("seller", "home")
+        notices = [row.to_dict() for row in self.col("NOTIFICATIONS").stream()
+                   if row.to_dict()["type"] == "LISTING_WITHDRAWN"]
+        self.assertEqual({notice["recipient_uid"] for notice in notices}, {"buyer", "other"})
+
+    def test_photo_replacement_removal_failure_cleanup_and_invalid_upload(self):
+        stored = []
+        deleted = []
+        class Blob:
+            def __init__(self, name):
+                self.name = name
+                self.url = "https://storage.invalid/listings/" + name
+            def upload_blob(self, *args, **kwargs):
+                stored.append(self.name)
+            def delete_blob(self):
+                deleted.append(self.name)
+        class Container:
+            def get_blob_client(self, name):
+                return Blob(name)
+
+        old = ["https://storage.invalid/listings/seller/old-1.jpg",
+               "https://storage.invalid/listings/seller/old-2.jpg"]
+        self.col("LISTINGS").document("home").update({"photos": old})
+        multipart = {"expected_version": "1", "keep": json.dumps(old[1:]),
+                     "photos": jpeg("added.jpg")}
+        with patch("accounts.repository.get_container_client") as storage:
+            foreign = self.client.post("/api/inmuebles/home/fotografias",
+                {"expected_version": "1", "photos": jpeg("foreign.jpg")},
+                content_type=MULTIPART_CONTENT, HTTP_AUTHORIZATION="Bearer seller-other")
+        self.assertEqual(foreign.status_code, 404)
+        storage.assert_not_called()
+        with patch("accounts.repository.get_container_client", return_value=Container()):
+            response = self.client.post("/api/inmuebles/home/fotografias",
+                                       multipart, content_type=MULTIPART_CONTENT,
+                                       HTTP_AUTHORIZATION="Bearer seller")
+            self.assertEqual(response.status_code, 200, response.content)
+            saved = repo.get_listing("home")
+            self.assertEqual(saved["photos"][0], old[1])
+            self.assertTrue(saved["photos"][1].endswith(stored[0]))
+            self.assertEqual(deleted, ["seller/old-1.jpg"])
+
+            before_failure = repo.get_listing("home")
+            with patch.object(repo, "_run_selection_transaction",
+                              side_effect=RuntimeError("database write failed")):
+                failed_commit = self.client.post("/api/inmuebles/home/fotografias",
+                    {"expected_version": str(before_failure["edit_version"]),
+                     "photos": jpeg("retry.jpg")}, content_type=MULTIPART_CONTENT,
+                    HTTP_AUTHORIZATION="Bearer seller")
+            self.assertEqual(failed_commit.status_code, 500)
+            self.assertEqual(repo.get_listing("home")["photos"], before_failure["photos"])
+            self.assertIn(stored[-1], deleted)
+
+            retried = self.client.post("/api/inmuebles/home/fotografias",
+                {"expected_version": str(before_failure["edit_version"]),
+                 "photos": jpeg("retry.jpg")}, content_type=MULTIPART_CONTENT,
+                HTTP_AUTHORIZATION="Bearer seller")
+            self.assertEqual(retried.status_code, 200)
+            saved = repo.get_listing("home")
+
+            original_transaction = repo._run_selection_transaction
+            def commit_then_lose_response(*args, **kwargs):
+                original_transaction(*args, **kwargs)
+                raise RuntimeError("response lost after commit")
+            saved_blob_count = len(stored)
+            with patch.object(repo, "_run_selection_transaction", side_effect=commit_then_lose_response):
+                recovered = self.client.post("/api/inmuebles/home/fotografias",
+                    {"expected_version": str(saved["edit_version"]),
+                     "photos": jpeg("committed.jpg")}, content_type=MULTIPART_CONTENT,
+                    HTTP_AUTHORIZATION="Bearer seller")
+            self.assertEqual(recovered.status_code, 200)
+            committed_url = repo.get_listing("home")["photos"][-1]
+            self.assertTrue(committed_url.endswith(stored[saved_blob_count]))
+            self.assertNotIn(stored[saved_blob_count], deleted)
+            saved = repo.get_listing("home")
+
+            before = dict(saved)
+            failed_blob = Blob("seller/orphan")
+            failed_blob.upload_blob = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("upload failed"))
+            container = Container()
+            container.get_blob_client = lambda name: failed_blob
+            with patch("accounts.repository.get_container_client", return_value=container):
+                failed = self.client.post("/api/inmuebles/home/fotografias",
+                    {"expected_version": str(saved["edit_version"]), "photos": jpeg("fail.jpg")},
+                    content_type=MULTIPART_CONTENT,
+                    HTTP_AUTHORIZATION="Bearer seller")
+            self.assertEqual(failed.status_code, 500)
+            self.assertEqual(repo.get_listing("home")["photos"], before["photos"])
+
+            invalid = self.client.post("/api/inmuebles/home/fotografias",
+                {"expected_version": str(saved["edit_version"]), "keep": "[]", "photos": jpeg("bad.gif")},
+                content_type=MULTIPART_CONTENT,
+                HTTP_AUTHORIZATION="Bearer seller")
+            self.assertEqual(invalid.status_code, 400)
+            self.assertEqual(repo.get_listing("home")["photos"], before["photos"])
+
+    def test_edit_and_withdraw_race_keeps_one_consistent_final_state(self):
+        edit = {"title": "Race winner", "street": "Street", "city": "Barcelona",
+                "postal_code": "08001", "description": "Description", "price": "950.50",
+                "surface": "65.50", "bedrooms": 2, "bathrooms": 1, "people": 3,
+                "shared_accommodation": "No", "expected_version": 1}
+        results = self.race(
+            lambda: repo.update_listing("seller", "home", dict(edit)),
+            lambda: repo.withdraw_listing("seller", "home"),
+        )
+        listing = repo.get_listing("home")
+        self.assertIn(repo.listing_availability(listing), {"ACTIVE", "CLOSED"})
+        if repo.listing_availability(listing) == "ACTIVE":
+            self.assertEqual(listing["title"], "Race winner")
+        else:
+            self.assertEqual(listing["closure_reason"], "Retirada por el vendedor")
+
+    def test_two_concurrent_edits_with_same_version_do_not_overwrite(self):
+        def change(title):
+            return repo.update_listing("seller", "home", {
+                "title": title, "expected_version": 1,
+            })
+        results = self.race(lambda: change("First"), lambda: change("Second"))
+        self.assertEqual(results.count("conflict"), 1)
+        final = repo.get_listing("home")
+        self.assertIn(final["title"], {"First", "Second"})
+        self.assertEqual(final["edit_version"], 2)
+
+    def test_selection_edit_and_withdraw_race_preserves_atomic_closure(self):
+        proposal, _ = self.create()
+        edit = {"title": "Concurrent edit", "expected_version": 1}
+        results = self.race(
+            lambda: self.resolve(proposal),
+            lambda: repo.update_listing("seller", "home", edit),
+            lambda: repo.withdraw_listing("seller", "home"),
+        )
+        self.assertEqual(results.count("conflict"), 2)
+        final_proposal = self.col("PROPOSALS").document(proposal["id"]).get().to_dict()
+        self.assertEqual(final_proposal["status"], "ACCEPTED")
+        self.assertEqual(repo.listing_availability(repo.get_listing("home")), "CLOSED")
+        self.assertEqual(self.col("SELECTIONS").document("home").get().to_dict()["accepted_proposal_id"],
+                         proposal["id"])
 
 
     def test_creation_notice_failure_and_same_key_race(self):

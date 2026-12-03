@@ -1,5 +1,9 @@
 # US9.4–9.6: selección definitiva (backend)
 
+> La evolución de edición, fotos, disponibilidad y retirada en US10.7 está
+> documentada en [us10_backend.md](us10_backend.md); ese contrato amplía la
+> gestión del anuncio sin modificar el bloqueo transaccional de selección descrito aquí.
+
 Implementación aditiva sobre Django HTTP en Render, Firebase Auth y Firestore
 Standard. No hay ORM, sesiones Django, Cloud Functions, chat, pagos ni adjudicación
 por plazas. `people` conserva el significado US3 y nunca se decrementa.

@@ -1,4 +1,4 @@
-from properties.proposal_views import proposals, proposal_detail, proposal_resolution, edit_listing, availability
+from properties.proposal_views import proposals, proposal_detail, proposal_resolution, edit_listing, availability, withdraw_listing, edit_listing_photos
 from properties.preference_views import preferences, filter_options
 from django.urls import path
 from accounts.views import current_user, register
@@ -22,6 +22,8 @@ urlpatterns = [
     path("api/propuestas/<str:proposal_id>", proposal_detail, name="proposal-detail"),
     path("api/propuestas/<str:proposal_id>/<str:action>", proposal_resolution, name="proposal-resolution"),
     path("api/inmuebles/<str:listing_id>/disponibilidad", availability, name="listing-availability"),
+    path("api/inmuebles/<str:listing_id>/retirar", withdraw_listing, name="listing-withdraw"),
+    path("api/inmuebles/<str:listing_id>/fotografias", edit_listing_photos, name="listing-photos"),
     path("api/exploracion/filtros", preferences, name="search-preferences"),
     path("api/inmuebles/opciones-filtro", filter_options, name="filter-options"),
     path("api/notificaciones", notifications, name="notifications"),

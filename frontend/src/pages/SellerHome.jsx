@@ -20,6 +20,15 @@ function notificationMessage(notification) {
   return notification.message
 }
 
+function availabilityLabel(property) {
+  const labels = {
+    ACTIVE: 'Disponible',
+    PAUSED: 'En pausa',
+    CLOSED: 'Cerrado',
+  }
+  return labels[property.availability] || 'Disponibilidad desconocida'
+}
+
 /**
  * Inicio del Vendedor (/vendedor/inicio).
  * Destino de navegación tras un registro o login exitoso con rol SELLER.
@@ -119,6 +128,10 @@ export function SellerHome() {
               {publishedProperties.map((property) => (
                 <li className="seller-dashboard__property" key={property.id}>
                   <span>{property.title}</span>
+                  <span aria-label={`Disponibilidad: ${availabilityLabel(property)}`}>
+                    {availabilityLabel(property)}
+                    {property.closure_reason ? ` · ${property.closure_reason}` : ''}
+                  </span>
                   <span>
                     {property.requests || 0} {property.requests === 1 ? 'solicitud' : 'solicitudes'}
                   </span>

@@ -177,3 +177,13 @@ interceptaron con fixtures. Se comprobó:
 El backend de US6.8 ya verificó aparte persistencia, duplicados concurrentes,
 cambio de contraseña y revocación con Auth/Firestore Emulator. No se desplegó
 Firebase ni se probó en producción en esta US.
+
+## Mis inmuebles: disponibilidad (US10.7)
+
+La lista del Vendedor muestra el estado recibido en `GET /api/inmuebles`:
+Disponible, En pausa o Cerrado; si hay motivo de cierre, se presenta junto al
+estado. La verificación de datos propios, disponibilidad, pausa/reactivación y
+exclusión del explorador se ejecuta en Firestore Emulator. El render no se
+verificó en navegador en US10.7; `npm test`, lint y build validan el cliente y
+la compilación, pero no sustituyen esa comprobación visual. Ver matriz completa
+en [resultado.md](../resultado.md).

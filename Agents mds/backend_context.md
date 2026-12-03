@@ -3,6 +3,10 @@
 > Las nuevas operaciones de gestión del anuncio deben respetar `listing_selections`
 > y no reabrir una selección aceptada. Los documentos antiguos siguen siendo válidos.
 
+> US10.7 añade edición optimista por `edit_version`, gestión transaccional de
+> disponibilidad/retirada y conservación compensatoria de fotos. Contrato, pruebas
+> CA-01..CA-09 y límites en [us10_backend.md](us10_backend.md).
+
 > Actualización 15/11/2026: [US8 backend](us8_backend.md) documenta preferencias
 > propias BUYER en Firestore, filtros persistidos y cursores ligados a configuración.
 > Se conserva Firebase Bearer y US3/US4/US5. LIKE crea candidatura PENDING y aviso
@@ -241,7 +245,10 @@ al recargar: 200 con id, name, email y role; 401 sin sesion valida; 500 generico
 ante fallo interno. Respuestas no-store, sin secretos ni redirecciones.
 El frontend debe consumirlo para recuperar su estado autenticado.
 
-Tampoco se han definido endpoints de logout, recuperación de contraseña, verificación de email, listado/detalle de anuncios, edición, borrado, swipes, candidatos, matches, perfiles o historial. Documentarlos únicamente como pendientes o alcance futuro cuando corresponda.
+Este inventario pertenece al backlog inicial y no describe el estado actual.
+Las rutas vigentes de anuncios, propuestas, disponibilidad, edición y retirada
+están en [README backend](../backend/README.md), [US9 backend](us9_backend.md)
+y [US10 backend](us10_backend.md); no volver a tratarlas como pendientes.
 
 ## 11. Modelo conceptual, sin diseño de implementación
 

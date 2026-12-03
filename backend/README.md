@@ -70,6 +70,9 @@ desde la consola de Firebase al terminar.
 |---|---|---|
 | `GET` | `/api/notificaciones` | Avisos privados BUYER/SELLER paginados: 200 / 400 / 401 / 403 / 500 |
 | `GET` | `/api/inmuebles` | Inmuebles publicados del SELLER autenticado: 200 / 401 / 500 |
+| `PATCH/DELETE` | `/api/inmuebles/{id}` | SELLER: edición versionada / retirada |
+| `POST` | `/api/inmuebles/{id}/fotografias` | SELLER: conservar, retirar, ordenar y añadir fotos multipart |
+| `PUT` | `/api/inmuebles/{id}/disponibilidad` | SELLER: pausa/reactivación ACTIVE/PAUSED |
 | `GET` | `/api/inmuebles/explorar` | Viviendas pendientes BUYER paginadas. |
 | `POST` | `/api/inmuebles/{id}/decision` | Decisión BUYER; LIKE crea match y aviso: 201 / 200 / 400 / 401 / 403 / 404 / 409 / 500 |
 | `GET` | `/api/health` | Comprobación de vida. No toca Firebase. |
@@ -828,3 +831,42 @@ Azure se mantiene simulado por las pruebas existentes. `manage.py check`,
 realizado despliegues, commits o push. Los índices compuestos deben publicarse y
 comprobarse en producción: el emulador no certifica su disponibilidad. También
 queda por configurar allí la ejecución periódica del comando de recuperación.
+
+## US10.7: gestión, permisos y conservación de anuncios
+
+Las rutas de gestión requieren Bearer SELLER y comprueban `seller_uid` dentro
+de la transacción. `GET /api/inmuebles` entrega solo anuncios propios e incluye
+`availability` y `edit_version`. `PATCH /api/inmuebles/{id}` requiere todos los
+campos editables validados y `expected_version`; un conflicto de versión o
+propuesta/selección pendiente devuelve 409 y no altera el documento. La
+selección aceptada cierra el anuncio definitivamente.
+
+`POST /api/inmuebles/{id}/fotografias` recibe multipart con `expected_version`,
+opcionalmente `keep` como JSON array ordenado de URLs existentes y nuevos
+archivos en `photos`. Si se omite `keep`, conserva las actuales; al menos una
+foto válida debe quedar, máximo diez. Las nuevas se validan y suben antes del
+commit. Si falla el commit confirmado, se limpian los nuevos blobs; si la
+respuesta se pierde tras commit, se reconcilia leyendo Firestore y se conservan
+las referencias válidas. Las fotos retiradas se eliminan después del commit.
+Un fallo de eliminación queda registrado y puede dejar un blob huérfano; Azure
+y Firestore no ofrecen una transacción distribuida.
+
+`PUT /api/inmuebles/{id}/disponibilidad` pausa/reactiva; CLOSED no se reabre.
+`DELETE /api/inmuebles/{id}` (alias `/retirar`) marca CLOSED, mantiene el
+historial y emite una notificación determinista a cada interesado elegible.
+La operación y los avisos/eventos se guardan en la misma transacción; repetir
+la retirada no duplica avisos. Fallos durante el guardado revierten estado y
+avisos. Los nuevos eventos grandes reutilizan la recuperación por lotes US9.
+El explorador excluye PAUSED/CLOSED y los intereses sobre tarjetas antiguas
+se validan de nuevo en el servidor.
+
+La evidencia completa por CA y sus límites está en [resultado.md](../resultado.md)
+y [US10 backend](../Agents%20mds/us10_backend.md). Las pruebas usan Auth y
+Firestore Emulator con colecciones aleatorias por test; Azure Blob se simula
+con mocks. No se usaron credenciales ni servicios reales.
+
+Resultado ejecutado: **255 tests backend correctos, sin omisiones**; también
+pasan `manage.py check` y `git diff --check`. Como la pantalla del Vendedor
+ahora muestra disponibilidad, se ejecutó el frontend: **37 tests Node**, lint
+y build correctos. No se realizó prueba visual de navegador ni acceso a Azure
+o Firebase reales; los límites por criterio están en [resultado.md](../resultado.md).

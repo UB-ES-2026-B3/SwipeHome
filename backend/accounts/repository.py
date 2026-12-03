@@ -202,6 +202,7 @@ def get_seller_listings(uid):
             "published": True,
             "availability": listing_availability(data),
             "closure_reason": data.get("closure_reason"),
+            "edit_version": data.get("edit_version", 1),
         })
     return records
 
@@ -347,6 +348,10 @@ class MatchNotFound(Exception):
 
 
 class DecisionConflict(Exception):
+    pass
+
+
+class InvalidListing(Exception):
     pass
 
 
@@ -893,6 +898,7 @@ def _proposal_notice(transaction, client, event, kind, recipient, listing_id, ti
         "REJECTED": "El comprador ha rechazado tu propuesta de selección.",
         "CANCELLED": "El propietario ha cancelado tu propuesta de selección.",
         "LISTING_CLOSED": "La vivienda ya no está disponible: Alquiler acordado.",
+        "LISTING_WITHDRAWN": "El propietario ha retirado el anuncio y ya no está disponible.",
     }
     transaction.create(client.collection(NOTIFICATIONS_COLLECTION).document("selection-" + key), {
         "recipient_uid": recipient, "type": kind, "message": messages[kind],
@@ -1041,22 +1047,149 @@ def get_proposals(uid, role, *, limit, position=None):
 
 def update_listing(seller_uid, listing_id, changes):
     client = _selection_client()
+    changes = dict(changes)
+    expected = changes.pop("expected_version", None)
     def write(tx):
         ref, listing = _owned_listing(tx, client, listing_id, seller_uid)
         control = _selection_ref(client, listing_id).get(transaction=tx).to_dict() or {}
         if control.get("pending_proposal_id") or control.get("accepted_proposal_id") or listing_availability(listing) == "CLOSED":
             raise DecisionConflict()
-        tx.update(ref, changes)
+        current = listing.get("edit_version", 1)
+        if expected is not None and (type(expected) is not int or expected != current):
+            raise DecisionConflict()
+        if expected is None and set(changes) != {"availability"}:
+            raise DecisionConflict()
+        updates = dict(changes)
+        photos = updates.pop("photos", None)
+        if photos is not None:
+            if not isinstance(photos, list) or not 1 <= len(photos) <= 10:
+                raise InvalidListing()
+            if not all(isinstance(photo, str) and photo.strip() and photo in listing.get("photos", []) for photo in photos):
+                raise InvalidListing()
+            if len(set(photos)) != len(photos):
+                raise InvalidListing()
+            updates["photos"] = photos
+        tx.update(ref, {**updates, "edit_version": current + 1})
+    _run_selection_transaction(client, write)
+    return get_listing(listing_id)
+
+
+def update_listing_photos(seller_uid, listing_id, *, keep_urls=None, new_photos=None,
+                         expected_version=None):
+    client = _selection_client()
+    snapshot = client.collection(LISTINGS_COLLECTION).document(listing_id).get()
+    if not snapshot.exists or snapshot.to_dict().get("seller_uid") != seller_uid:
+        raise ProposalNotFound()
+    current = snapshot.to_dict()
+    control = _selection_ref(client, listing_id).get().to_dict() or {}
+    if control.get("pending_proposal_id") or control.get("accepted_proposal_id") or listing_availability(current) == "CLOSED":
+        raise DecisionConflict()
+    if type(expected_version) is not int or expected_version != current.get("edit_version", 1):
+        raise DecisionConflict()
+    container = get_container_client()
+    uploaded = []
+    first_listing = None
+    old_photos = []
+    new_urls = []
+    try:
+        def write(tx):
+            nonlocal first_listing, old_photos
+            ref, listing = _owned_listing(tx, client, listing_id, seller_uid)
+            control = _selection_ref(client, listing_id).get(transaction=tx).to_dict() or {}
+            if control.get("pending_proposal_id") or control.get("accepted_proposal_id") or listing_availability(listing) == "CLOSED":
+                raise DecisionConflict()
+            current = listing.get("edit_version", 1)
+            if type(expected_version) is not int or expected_version != current:
+                raise DecisionConflict()
+            existing = list(listing.get("photos", []))
+            if keep_urls is None:
+                final_existing = existing
+            else:
+                if not isinstance(keep_urls, list) or len(keep_urls) > 10:
+                    raise InvalidListing()
+                if not all(isinstance(url, str) and url in existing for url in keep_urls):
+                    raise InvalidListing()
+                if len(set(keep_urls)) != len(keep_urls):
+                    raise InvalidListing()
+                final_existing = keep_urls
+            if len(final_existing) + len(new_photos or []) > 10:
+                raise InvalidListing()
+            final = final_existing + new_urls
+            if not 1 <= len(final) <= 10:
+                raise InvalidListing()
+            old_photos = list(listing.get("photos", []))
+            tx.update(ref, {"photos": final, "edit_version": current + 1})
+            first_listing = {**listing, "photos": final}
+
+        for photo in new_photos or []:
+            photo.seek(0)
+            name = f"{seller_uid}/{uuid4().hex}"
+            blob = container.get_blob_client(name)
+            uploaded.append(blob)
+            blob.upload_blob(photo, length=photo.size, overwrite=True,
+                              content_settings=ContentSettings(content_type=photo.content_type))
+            new_urls.append(blob.url)
+        _run_selection_transaction(client, write)
+    except Exception:
+        try:
+            persisted = get_listing(listing_id)
+        except Exception as probe_error:
+            logger.error("No se pudo conciliar la edición de fotografías (%s); se conservan los blobs.",
+                         type(probe_error).__name__)
+            raise
+        if new_urls and persisted and set(new_urls).issubset(set(persisted.get("photos", []))):
+            logger.warning("La edición de fotografías se guardó pese al error de confirmación.")
+            return persisted
+        _cleanup_uploaded(uploaded)
+        raise
+
+    if old_photos and first_listing:
+        for url in set(old_photos) - set(first_listing["photos"]):
+            try:
+                name = url.rstrip("/").rsplit("/", 2)[-2:]
+                container.get_blob_client("/".join(name)).delete_blob()
+            except Exception as cleanup_error:
+                logger.error("No se pudo retirar una fotografía eliminada (%s).",
+                             type(cleanup_error).__name__)
+    return get_listing(listing_id)
+
+def withdraw_listing(seller_uid, listing_id):
+    client = _selection_client()
+    def write(tx):
+        ref, listing = _owned_listing(tx, client, listing_id, seller_uid)
+        control = _selection_ref(client, listing_id).get(transaction=tx).to_dict() or {}
+        if control.get("pending_proposal_id") or control.get("accepted_proposal_id"):
+            raise DecisionConflict()
+        if listing_availability(listing) == "CLOSED":
+            return
+        from google.cloud.firestore_v1.base_query import FieldFilter
+        query = client.collection(MATCHES_COLLECTION).where(
+            filter=FieldFilter("listing_id", "==", listing_id))
+        recipients = {
+            match["buyer_uid"] for snapshot in query.stream(transaction=tx)
+            if (match := snapshot.to_dict()).get("status", "PENDING") in {"PENDING", "CONFIRMED"}
+        }
+        tx.update(ref, {
+            "availability": "CLOSED",
+            "closure_reason": "Retirada por el vendedor",
+            "closed_at": firestore.SERVER_TIMESTAMP,
+            "edit_version": listing.get("edit_version", 1) + 1,
+        })
+        _listing_status_notices(tx, client, listing_id, listing["title"], recipients, "LISTING_WITHDRAWN")
     _run_selection_transaction(client, write)
     return get_listing(listing_id)
 
 
 
 def _closure_notices(transaction, client, listing_id, title, recipients):
+    _listing_status_notices(transaction, client, listing_id, title, recipients, "LISTING_CLOSED")
+
+
+def _listing_status_notices(transaction, client, listing_id, title, recipients, kind):
     recipients = sorted(recipients)
     if len(recipients) <= INLINE_CLOSURE_NOTICE_LIMIT:
         for recipient in recipients:
-            _proposal_notice(transaction, client, listing_id, "LISTING_CLOSED", recipient, listing_id, title)
+            _proposal_notice(transaction, client, listing_id, kind, recipient, listing_id, title)
         return
     # Congela los destinatarios elegibles al cierre en documentos acotados.
     # Ni el evento ni su ID incluyen el comprador elegido.
@@ -1064,7 +1197,7 @@ def _closure_notices(transaction, client, listing_id, title, recipients):
         key = decision_key(listing_id, "closure-batch-" + str(offset))
         transaction.create(client.collection(SELECTION_EVENTS_COLLECTION).document(key), {
             "listing_id": listing_id, "listing_title": title,
-            "recipients": recipients[offset:offset + CLOSURE_EVENT_BATCH_SIZE],
+            "recipients": recipients[offset:offset + CLOSURE_EVENT_BATCH_SIZE], "notice_type": kind,
             "processed": False, "created_at": firestore.SERVER_TIMESTAMP,
         })
 
@@ -1083,8 +1216,9 @@ def process_selection_notifications(*, limit=100, listing_id=None):
             if not current.exists or current.to_dict().get("processed"):
                 return False
             event = current.to_dict()
+            kind = event.get("notice_type", "LISTING_CLOSED")
             for recipient in event["recipients"]:
-                _proposal_notice(tx, client, event["listing_id"], "LISTING_CLOSED", recipient,
+                _proposal_notice(tx, client, event["listing_id"], kind, recipient,
                                  event["listing_id"], event["listing_title"])
             tx.update(snapshot.reference, {"processed": True, "processed_at": firestore.SERVER_TIMESTAMP})
             return True
