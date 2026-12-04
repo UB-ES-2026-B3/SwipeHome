@@ -835,6 +835,37 @@ realizado despliegues, commits o push. Los índices compuestos deben publicarse 
 comprobarse en producción: el emulador no certifica su disponibilidad. También
 queda por configurar allí la ejecución periódica del comando de recuperación.
 
+## US10.7: verificación de gestión de anuncios
+
+Las pruebas usan Firestore Emulator `demo-swipehome-us4`, colecciones con
+prefijos aleatorios y Azure Blob mock. La autenticación/perfil de las pruebas
+de gestión se simula; no se usan servicios ni credenciales de producción.
+
+| CA | Prueba, método y resultado | Límite |
+|---|---|---|
+| CA-01 | `test_ca01_my_listings_query_isolation_and_actions`: listado, estado y propiedad. Pasa con emulador/mocks. | Token y perfil simulados. |
+| CA-02 | `test_ca02_ca03_edit_listing_data_and_photos`: campos válidos persistidos y reconsultados. Pasa. | Sin UI. |
+| CA-03 | `test_ca02_ca03_edit_listing_data_and_photos`, `test_ca09_multipart_photo_edition_and_cleanup`, `test_invalid_multipart_photo_preserves_existing_listing`: orden combinado persistido, conservación, altas, retirada, imagen inválida y rechazo sin fotos. Pasa con Azure mock. | Azure real no probado. |
+| CA-04 | `test_ca04_pause_and_reactivate`: exploración, filtro, decisión previa y reintentos. Pasa. | Sin navegador/dispositivo real. |
+| CA-05 | `test_ca05_withdraw_listing_and_notifications`: retirada, historial, tarjeta antigua y dos avisos pese al reintento. Pasa. | Avisos verificados en Firestore, no entregados externamente. |
+| CA-06 | `test_ca06_pending_selection_proposal_blocks_edition_and_availability`, `test_selection_acceptance_races_safely_with_edit_and_withdrawal`: bloqueos y carrera simultánea. Pasa. | Hilos locales, no procesos distribuidos. |
+| CA-07 | `test_ca01_my_listings_query_isolation_and_actions`: vendedor ajeno recibe 404 al consultar/editar. Pasa. | Autenticación simulada. |
+| CA-08 | `test_patch_rejects_invalid_values_for_every_editable_field`, `test_concurrent_edits_with_same_version_do_not_overwrite_silently`, `test_edit_response_keeps_its_version_if_a_later_edit_commits`: 400, conflicto concurrente y respuesta ligada a su versión. Pasa. | Concurrencia en hilos locales. |
+| CA-09 | `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload`, `test_uncertain_commit_keeps_uploaded_photo_if_firestore_references_it`, `test_removed_photo_cleanup_is_durable_and_retryable`: rollback, commit incierto y limpieza/reintento. Pasa con Azure mock. | No se simuló caída abrupta, corte de red a Firestore ni Azure real. |
+
+Comando completo verificado desde `backend/`:
+
+```powershell
+npx.cmd --yes --package firebase-tools@15.34.1 firebase emulators:exec --project demo-swipehome-us4 --only auth,firestore --config tests/firebase.json ".venv\Scripts\python.exe -B manage.py test accounts properties --verbosity 2"
+```
+
+La suite completa pasó **280 tests, sin omisiones** antes de añadir las últimas
+pruebas de US10. Sobre el estado final, el módulo completo
+`properties.test_management` pasó **26/26** con emuladores; no se repitió la
+suite completa. El contrato y evidencia detallada están en
+[Agents mds/us10_backend.md](<../Agents mds/us10_backend.md>) y
+[resultado.md](../resultado.md). No se modificó el frontend.
+
 ## US11.3–US11.7 · Conversaciones con match
 
 BUYER y SELLER pueden abrir una sola conversación por match CONFIRMED,

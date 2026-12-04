@@ -2,6 +2,8 @@
 import io
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
@@ -265,6 +267,54 @@ class ManagementHttpTests(SimpleTestCase):
                 self.assertEqual(res.status_code, 500)
                 self.assertNotIn("password", res.content.decode())
 
+    def test_patch_rejects_invalid_values_for_every_editable_field(self):
+        valid = {
+            "title": "Piso nuevo", "street": "Calle Mayor 2", "city": "Barcelona",
+            "postal_code": "08002", "description": "Descripción válida",
+            "price": "1200.00", "surface": "80.00", "bedrooms": 3,
+            "bathrooms": 2, "people": 4, "shared_accommodation": "No",
+            "version": 1,
+        }
+        invalid_values = {
+            "title": "", "street": " ", "city": "", "postal_code": "",
+            "description": "", "price": "0", "surface": "-1",
+            "bedrooms": -1, "bathrooms": 0, "people": 0,
+            "shared_accommodation": "quizás",
+        }
+        current = {
+            "seller_uid": "seller", "title": "Piso original", "street": "Calle 1",
+            "city": "Barcelona", "postal_code": "08001", "description": "Original",
+            "price_cents": 100000, "surface_hundredths": 7000, "bedrooms": 2,
+            "bathrooms": 1, "people": 3, "shared_accommodation": False,
+            "photos": ["https://example.com/photo.jpg"], "version": 1,
+        }
+        with patch.object(repo, "get_listing", return_value=current), \
+             patch.object(repo, "update_listing_full") as update:
+            for field, invalid in invalid_values.items():
+                with self.subTest(field=field):
+                    response = self.request(
+                        "patch", "/api/inmuebles/home1",
+                        data={**valid, field: invalid},
+                    )
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn(field, response.json().get("errors", {}))
+            update.assert_not_called()
+
+    def test_transition_rejects_non_positive_and_non_integer_versions(self):
+        for value in (True, 0, "0", "²", None):
+            with self.subTest(version=value), patch.object(repo, "pause_listing") as pause:
+                response = self.request(
+                    "post", "/api/inmuebles/home1/pausar", data={"version": value},
+                )
+                self.assertEqual(response.status_code, 400)
+                pause.assert_not_called()
+
+    def test_blob_name_validation_rejects_external_hosts(self):
+        container = MagicMock(container_name="listings", url="https://azure.storage/listings")
+        self.assertIsNone(repo._blob_name_for_url(
+            container, "https://untrusted.example/listings/seller/photo.jpg"
+        ))
+
 
 @skipUnless(os.environ.get("FIRESTORE_EMULATOR_HOST"), "Requiere emulador local de Firestore")
 class ManagementFirestoreTests(SimpleTestCase):
@@ -275,7 +325,7 @@ class ManagementFirestoreTests(SimpleTestCase):
         prefix = uuid4().hex
         for name in (
             "LISTINGS", "SWIPES", "MATCHES", "NOTIFICATIONS", "PROPOSALS",
-            "SELECTIONS", "PROPOSAL_REQUESTS", "SELECTION_EVENTS", "USERS"
+            "SELECTIONS", "PROPOSAL_REQUESTS", "SELECTION_EVENTS", "PHOTO_CLEANUP", "USERS"
         ):
             self.enterContext(patch.object(repo, name + "_COLLECTION", prefix + name))
 
@@ -300,6 +350,7 @@ class ManagementFirestoreTests(SimpleTestCase):
         # Mock Azure Blob container client
         self.mock_container = MagicMock()
         self.mock_container.container_name = "listings"
+        self.mock_container.url = "https://azure.storage/listings"
         self.mock_blob = MagicMock()
         self.mock_blob.url = "https://azure.storage/listings/seller/mock_blob.jpg"
         self.mock_container.get_blob_client.return_value = self.mock_blob
@@ -353,6 +404,12 @@ class ManagementFirestoreTests(SimpleTestCase):
         # seller2 no puede gestionar home1 (404)
         alien_res = self.client.get("/api/inmuebles/home1/gestion", **self.auth_headers("seller2"))
         self.assertEqual(alien_res.status_code, 404)
+        alien_edit = self.client.patch(
+            "/api/inmuebles/home1", json.dumps({"title": "Ajeno", "version": 1}),
+            content_type="application/json", **self.auth_headers("seller2"),
+        )
+        self.assertEqual(alien_edit.status_code, 404)
+        self.assertEqual(self.col("LISTINGS").document("home1").get().to_dict()["version"], 1)
 
     def test_ca02_ca03_edit_listing_data_and_photos(self):
         edit_data = {
@@ -385,8 +442,27 @@ class ManagementFirestoreTests(SimpleTestCase):
         # Verificar persistencia en base de datos
         snap = self.col("LISTINGS").document("home1").get().to_dict()
         self.assertEqual(snap["title"], "Piso reformado y luminoso")
+        self.assertEqual(snap["street"], "Calle Mayor 10")
+        self.assertEqual(snap["city"], "Barcelona")
+        self.assertEqual(snap["postal_code"], "08005")
+        self.assertEqual(snap["description"], "Totalmente amueblado y reformado")
+        self.assertEqual(snap["price_cents"], 110000)
+        self.assertEqual(snap["surface_hundredths"], 7500)
+        self.assertEqual(snap["bedrooms"], 3)
+        self.assertEqual(snap["bathrooms"], 2)
+        self.assertEqual(snap["people"], 4)
+        self.assertTrue(snap["shared_accommodation"])
         self.assertEqual(snap["version"], 2)
         self.assertEqual(snap["photos"], ["https://example.com/photo2.jpg"])
+
+        empty_photos = self.client.patch(
+            "/api/inmuebles/home1", json.dumps({"photos": [], "version": 2}),
+            content_type="application/json", **self.auth_headers("seller1"),
+        )
+        self.assertEqual(empty_photos.status_code, 400)
+        after_empty_photos = self.col("LISTINGS").document("home1").get().to_dict()
+        self.assertEqual(after_empty_photos["version"], 2)
+        self.assertEqual(after_empty_photos["photos"], ["https://example.com/photo2.jpg"])
 
         # Intentar editar conservando una foto ajena al anuncio -> 400
         alien_photo_data = {**edit_data, "photos": ["https://example.com/alien_photo.jpg"], "version": 2}
@@ -409,6 +485,9 @@ class ManagementFirestoreTests(SimpleTestCase):
         self.assertEqual(res_conflict.status_code, 409)
 
     def test_ca04_pause_and_reactivate(self):
+        self.col("USERS").document("buyer_prior").set({"role": "BUYER", "name": "Buyer previo"})
+        repo.record_decision("buyer_prior", "home1", "PASS", buyer_name="Buyer previo")
+
         # 1. Pausar anuncio activo
         res_pause = self.client.post("/api/inmuebles/home1/pausar", json.dumps({"version": 1}), content_type="application/json", **self.auth_headers("seller1"))
         self.assertEqual(res_pause.status_code, 200)
@@ -434,6 +513,12 @@ class ManagementFirestoreTests(SimpleTestCase):
             **self.auth_headers("buyer1"),
         )
         self.assertEqual(res_swipe.status_code, 409)
+        paused_swipes = [
+            snapshot.to_dict() for snapshot in self.col("SWIPES").stream()
+            if snapshot.to_dict().get("buyer_uid") == "buyer1"
+            and snapshot.to_dict().get("listing_id") == "home1"
+        ]
+        self.assertEqual(paused_swipes, [])
 
         # 2. Reactivar anuncio
         res_reactivate = self.client.post("/api/inmuebles/home1/reactivar", json.dumps({"version": 2}), content_type="application/json", **self.auth_headers("seller1"))
@@ -446,10 +531,45 @@ class ManagementFirestoreTests(SimpleTestCase):
         self.assertEqual(res_reactivate_retry.status_code, 200)
         self.assertEqual(res_reactivate_retry.json()["availability"], "ACTIVE")
 
+        # Una petición antigua de la primera pausa no puede confundirse con la
+        # última pausa después de completar otra transición.
+        res_pause_again = self.client.post(
+            "/api/inmuebles/home1/pausar", json.dumps({"version": 3}),
+            content_type="application/json", **self.auth_headers("seller1"),
+        )
+        self.assertEqual(res_pause_again.status_code, 200)
+        stale_pause = self.client.post(
+            "/api/inmuebles/home1/pausar", json.dumps({"version": 1}),
+            content_type="application/json", **self.auth_headers("seller1"),
+        )
+        self.assertEqual(stale_pause.status_code, 409)
+        stored = self.col("LISTINGS").document("home1").get().to_dict()
+        self.assertEqual(stored["availability"], "PAUSED")
+        self.assertEqual(stored["version"], 4)
+
         # Ahora el comprador que no lo había valorado puede verlo en explorador
+        # después de reactivar la vivienda de nuevo con la versión vigente.
+        final_reactivate = self.client.post(
+            "/api/inmuebles/home1/reactivar", json.dumps({"version": 4}),
+            content_type="application/json", **self.auth_headers("seller1"),
+        )
+        self.assertEqual(final_reactivate.status_code, 200)
         res_explore2 = self.client.get("/api/inmuebles/explorar", **self.auth_headers("buyer1"))
         self.assertEqual(res_explore2.status_code, 200)
         self.assertIn("home1", [item["id"] for item in res_explore2.json()["items"]])
+        preference_response = self.client.put(
+            "/api/exploracion/filtros", json.dumps({"city": "Barcelona"}),
+            content_type="application/json", **self.auth_headers("buyer1"),
+        )
+        self.assertEqual(preference_response.status_code, 200)
+        filtered_explore = self.client.get(
+            "/api/inmuebles/explorar", **self.auth_headers("buyer1"),
+        )
+        self.assertIn("home1", [item["id"] for item in filtered_explore.json()["items"]])
+        prior_buyer_explore = self.client.get(
+            "/api/inmuebles/explorar", **self.auth_headers("buyer_prior"),
+        )
+        self.assertNotIn("home1", [item["id"] for item in prior_buyer_explore.json()["items"]])
 
     def test_ca05_withdraw_listing_and_notifications(self):
         # Crear candidatos y matches previos
@@ -501,6 +621,7 @@ class ManagementFirestoreTests(SimpleTestCase):
         closed_notices = [n for n in notices if n.get("type") == "LISTING_CLOSED"]
         recipients = {n["recipient_uid"] for n in closed_notices}
         self.assertEqual(recipients, {"buyer1", "buyer2"})
+        self.assertEqual(len(closed_notices), 2)
         for n in closed_notices:
             self.assertIn("Retirada por el propietario", n["message"])
 
@@ -509,6 +630,19 @@ class ManagementFirestoreTests(SimpleTestCase):
         self.assertGreaterEqual(len(swipes), 2)
         matches = list(self.col("MATCHES").stream())
         self.assertGreaterEqual(len(matches), 2)
+
+        self.col("USERS").document("buyer3").set({"role": "BUYER", "name": "Buyer 3"})
+        stale_card_interest = self.client.post(
+            "/api/inmuebles/home1/decision", json.dumps({"decision": "LIKE"}),
+            content_type="application/json", **self.auth_headers("buyer3"),
+        )
+        self.assertEqual(stale_card_interest.status_code, 409)
+        buyer3_swipes = [
+            snapshot.to_dict() for snapshot in self.col("SWIPES").stream()
+            if snapshot.to_dict().get("buyer_uid") == "buyer3"
+            and snapshot.to_dict().get("listing_id") == "home1"
+        ]
+        self.assertEqual(buyer3_swipes, [])
 
     def test_ca06_pending_selection_proposal_blocks_edition_and_availability(self):
         # Crear match confirmado
@@ -548,6 +682,188 @@ class ManagementFirestoreTests(SimpleTestCase):
         self.assertFalse(res_mgmt.json()["can_edit"])
         self.assertEqual(res_mgmt.json()["actions"], [])
 
+    def test_concurrent_edits_with_same_version_do_not_overwrite_silently(self):
+        barrier = Barrier(2)
+
+        def edit(field, value):
+            barrier.wait(timeout=10)
+            try:
+                result = repo.update_listing_full(
+                    "seller1", "home1", {field: value}, expected_version=1,
+                    provided_fields={field},
+                )
+                return "saved", result
+            except repo.VersionConflict:
+                return "conflict", None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(
+                lambda args: edit(*args),
+                (("title", "Título concurrente"), ("city", "Girona")),
+            ))
+
+        self.assertEqual(sorted(status for status, _ in results), ["conflict", "saved"])
+        stored = self.col("LISTINGS").document("home1").get().to_dict()
+        self.assertEqual(stored["version"], 2)
+        self.assertEqual(stored["photos"], [
+            "https://example.com/photo1.jpg", "https://example.com/photo2.jpg",
+        ])
+        self.assertTrue(
+            (stored["title"] == "Título concurrente" and stored["city"] == "Barcelona")
+            or (stored["title"] == "Piso luminoso" and stored["city"] == "Girona")
+        )
+
+    def test_edit_response_keeps_its_version_if_a_later_edit_commits(self):
+        def commit_later_edit(_):
+            repo.update_listing_full(
+                "seller1", "home1", {"city": "Girona"}, expected_version=2,
+                provided_fields={"city"},
+            )
+
+        with patch.object(repo, "_cleanup_removed_blob", side_effect=commit_later_edit):
+            response = repo.update_listing_full(
+                "seller1", "home1", {"title": "Edición inicial"},
+                retained_photos=["https://example.com/photo2.jpg"],
+                expected_version=1, provided_fields={"title"},
+            )
+
+        final_listing = self.col("LISTINGS").document("home1").get().to_dict()
+        self.assertEqual(response["version"], 2)
+        self.assertEqual(response["title"], "Edición inicial")
+        self.assertEqual(response["city"], "Barcelona")
+        self.assertEqual(final_listing["version"], 3)
+        self.assertEqual(final_listing["title"], "Edición inicial")
+        self.assertEqual(final_listing["city"], "Girona")
+
+    def test_selection_acceptance_races_safely_with_edit_and_withdrawal(self):
+        self.col("USERS").document("buyer1").set({"role": "BUYER", "name": "Buyer 1"})
+        _, match, _ = repo.record_decision("buyer1", "home1", "LIKE", buyer_name="Buyer 1")
+        repo.record_seller_decision("seller1", match["id"], "LIKE")
+        proposal, created = repo.create_proposal(
+            "seller1", "home1", match["id"], "race-request",
+        )
+        self.assertTrue(created)
+
+        barrier = Barrier(3)
+
+        def request(method, path, uid, data):
+            barrier.wait(timeout=10)
+            client = Client(enforce_csrf_checks=True)
+            response = getattr(client, method)(
+                path, json.dumps(data), content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {uid}",
+            )
+            return response.status_code
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            accepted = pool.submit(
+                request, "post", f"/api/propuestas/{proposal['id']}/aceptar", "buyer1", {},
+            )
+            edited = pool.submit(
+                request, "patch", "/api/inmuebles/home1", "seller1",
+                {"title": "No debe persistir", "version": 1},
+            )
+            withdrawn = pool.submit(
+                request, "post", "/api/inmuebles/home1/retirar", "seller1", {"version": 1},
+            )
+            statuses = accepted.result(), edited.result(), withdrawn.result()
+
+        self.assertEqual(statuses, (200, 409, 409))
+        final_listing = self.col("LISTINGS").document("home1").get().to_dict()
+        final_proposal = self.col("PROPOSALS").document(proposal["id"]).get().to_dict()
+        control = self.col("SELECTIONS").document("home1").get().to_dict()
+        self.assertEqual(final_listing["availability"], "CLOSED")
+        self.assertEqual(final_listing["closure_reason"], "RENTED")
+        self.assertEqual(final_listing["version"], 2)
+        self.assertEqual(final_listing["title"], "Piso luminoso")
+        self.assertEqual(final_proposal["status"], "ACCEPTED")
+        self.assertEqual(control["accepted_proposal_id"], proposal["id"])
+        withdrawal_notices = [
+            snapshot.to_dict() for snapshot in self.col("NOTIFICATIONS").stream()
+            if snapshot.to_dict().get("type") == "LISTING_CLOSED"
+        ]
+        self.assertEqual(withdrawal_notices, [])
+
+    def test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing(self):
+        first_blob = MagicMock(url="https://azure.storage/listings/seller1/first.jpg")
+        self.mock_container.get_blob_client.side_effect = [
+            first_blob, RuntimeError("Blob lookup failed"),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "Blob lookup failed"):
+            repo.update_listing_full(
+                "seller1", "home1", {}, new_photos=[make_test_image(), make_test_image()],
+                expected_version=1, provided_fields=set(),
+            )
+
+        first_blob.delete_blob.assert_called_once()
+        stored = self.col("LISTINGS").document("home1").get().to_dict()
+        self.assertEqual(stored["version"], 1)
+        self.assertEqual(stored["photos"], [
+            "https://example.com/photo1.jpg", "https://example.com/photo2.jpg",
+        ])
+
+    def test_uncertain_commit_keeps_uploaded_photo_if_firestore_references_it(self):
+        original_transaction = repo._run_selection_transaction
+
+        def commit_then_lose_response(client, callback):
+            original_transaction(client, callback)
+            raise RuntimeError("Commit response lost")
+
+        with patch.object(repo, "_run_selection_transaction", side_effect=commit_then_lose_response):
+            with self.assertRaisesRegex(RuntimeError, "Commit response lost"):
+                repo.update_listing_full(
+                    "seller1", "home1", {"title": "Persistido"},
+                    new_photos=[make_test_image()], expected_version=1,
+                    provided_fields={"title"},
+                )
+
+        stored = self.col("LISTINGS").document("home1").get().to_dict()
+        self.assertEqual(stored["title"], "Persistido")
+        self.assertEqual(stored["version"], 2)
+        self.assertIn(self.mock_blob.url, stored["photos"])
+        self.mock_blob.delete_blob.assert_not_called()
+
+    def test_firestore_write_failure_cleans_unreferenced_upload(self):
+        with self.assertRaises((TypeError, ValueError)):
+            repo.update_listing_full(
+                "seller1", "home1", {"title": object()},
+                new_photos=[make_test_image()], expected_version=1,
+                provided_fields={"title"},
+            )
+
+        stored = self.col("LISTINGS").document("home1").get().to_dict()
+        self.assertEqual(stored["title"], "Piso luminoso")
+        self.assertEqual(stored["version"], 1)
+        self.assertEqual(stored["photos"], [
+            "https://example.com/photo1.jpg", "https://example.com/photo2.jpg",
+        ])
+        self.mock_blob.delete_blob.assert_called_once()
+
+    def test_removed_photo_cleanup_is_durable_and_retryable(self):
+        removed_url = "https://azure.storage/listings/seller1/removed.jpg"
+        retained_url = "https://example.com/retained.jpg"
+        self.col("LISTINGS").document("home1").update({"photos": [removed_url, retained_url]})
+        self.mock_blob.url = removed_url
+        self.mock_blob.exists.return_value = True
+        self.mock_blob.delete_blob.side_effect = [RuntimeError("temporary"), None]
+
+        repo.update_listing_full(
+            "seller1", "home1", {}, retained_photos=[retained_url],
+            expected_version=1, provided_fields=set(),
+        )
+        cleanup_ref = repo._photo_cleanup_ref(repo._selection_client(), removed_url)
+        self.assertFalse(cleanup_ref.get().to_dict()["processed"])
+        self.assertEqual(
+            repo.process_photo_cleanup(limit=100), 1,
+        )
+        cleanup = cleanup_ref.get().to_dict()
+        self.assertTrue(cleanup["processed"])
+        self.assertEqual(cleanup["attempts"], 1)
+        self.mock_blob.delete_blob.assert_called()
+        stored = self.col("LISTINGS").document("home1").get().to_dict()
+        self.assertEqual(stored["photos"], [retained_url])
+        self.assertEqual(stored["version"], 2)
+
     def test_ca09_multipart_photo_edition_and_cleanup(self):
         from django.test.client import encode_multipart, BOUNDARY, MULTIPART_CONTENT
 
@@ -565,6 +881,9 @@ class ManagementFirestoreTests(SimpleTestCase):
             "people": "3",
             "shared_accommodation": "No",
             "existing_photos": "https://example.com/photo1.jpg",
+            "photo_order": json.dumps([
+                {"type": "new", "index": 0}, {"type": "existing", "index": 0},
+            ]),
             "photos": new_img,
             "version": "1",
         }
@@ -578,5 +897,34 @@ class ManagementFirestoreTests(SimpleTestCase):
         self.assertEqual(res.status_code, 200, res.json())
         data = res.json()
         self.assertEqual(data["version"], 2)
-        self.assertIn("https://example.com/photo1.jpg", data["photos"])
-        self.assertIn("https://azure.storage/listings/seller/mock_blob.jpg", data["photos"])
+        self.assertEqual(data["photos"], [
+            "https://azure.storage/listings/seller/mock_blob.jpg",
+            "https://example.com/photo1.jpg",
+        ])
+        stored = self.col("LISTINGS").document("home1").get().to_dict()
+        self.assertEqual(stored["photos"], data["photos"])
+
+    def test_invalid_multipart_photo_preserves_existing_listing(self):
+        from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+
+        before = self.col("LISTINGS").document("home1").get().to_dict()
+        invalid_photo = SimpleUploadedFile(
+            "not-an-image.jpg", b"not an image", content_type="image/jpeg",
+        )
+        body = encode_multipart(BOUNDARY, {
+            "version": "1",
+            "existing_photos": "[]",
+            "photos": invalid_photo,
+        })
+        response = self.client.patch(
+            "/api/inmuebles/home1", body, content_type=MULTIPART_CONTENT,
+            **self.auth_headers("seller1"),
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(any(
+            field.startswith("photos") for field in response.json()["errors"]
+        ))
+        after = self.col("LISTINGS").document("home1").get().to_dict()
+        self.assertEqual(after["photos"], before["photos"])
+        self.assertEqual(after["version"], before["version"])

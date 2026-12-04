@@ -547,7 +547,11 @@ sin tocar procesos ajenos. No se usaron servicios de producción.
 
 ---
 
-# Revisión técnica de US10.4–US10.6 — 23 de noviembre de 2026
+# Revisión técnica histórica de US10.4–US10.6 — 23 de noviembre de 2026
+
+> Esta revisión describe el estado previo a US10.7. Su veredicto y riesgos no
+> son el resultado vigente; la evidencia actual por CA está al final de este
+> documento.
 
 ## Veredicto
 
@@ -671,4 +675,50 @@ La suite contiene 10 casos directos de gestión y 17 de selección definitiva. C
 4. **P2:** validar el origen de referencias antiguas y ligar respuesta/versiones a la operación confirmada. Probar fotos ajenas, la última válida y orden en ambos formatos admitidos.
 5. **Verificación de integración:** probar retirada manual contra nuevo interés, aviso por lotes con destinatarios solapados y fallo/reanudación, y reactivación conservando filtros y LIKE/PASS. Existe comando `manage.py process_selection_notifications --limit 100` para recuperación de avisos, documentado en US9. No se verificó su programación operativa ni el despliegue efectivo de índices, reglas o configuración Azure. Son comprobaciones externas pendientes, no evidencia de un defecto en la entrega transaccional local.
 
-**Recomendación opcional.** El listado filtra propietarios en Django después de recorrer la colección entera (R:1222–1229). Llevar ese filtro a Firestore reduciría lecturas y coste conforme crezca el número de publicaciones. La respuesta actual se limita al propietario y el filtrado en servidor no constituye por sí mismo una exposición de otros anuncios.
+**Recomendación opcional histórica.** El listado filtra propietarios en Django después de recorrer la colección entera (R:1222–1229). Llevar ese filtro a Firestore reduciría lecturas y coste conforme crezca el número de publicaciones. La respuesta actual se limita al propietario y el filtrado en servidor no constituye por sí mismo una exposición de otros anuncios.
+
+---
+
+# US10.7 — Verificación de APIs, permisos y gestión de archivos
+
+## Cambios realizados
+
+- Se asegura la limpieza de subidas previas si falla la obtención de un blob
+  posterior.
+- Las fotos retiradas quedan registradas para limpieza en la misma transacción
+  que actualiza el anuncio. El procesador comprueba que no sigan referenciadas y
+  permite reintentar borrados fallidos.
+- La respuesta de edición conserva la versión y los campos escritos por esa
+  operación, sin releer una escritura concurrente posterior.
+- Se añadieron pruebas con carreras de hilos y fallos de subida/commit inyectados.
+
+## Trazabilidad CA
+
+| CA | Prueba y método | Resultado |
+|---|---|---|
+| CA-01 | `test_ca01_my_listings_query_isolation_and_actions`: listado, disponibilidad, detalle y aislamiento consultando Firestore Emulator. | **Pasa con mocks/emulador.** Perfil/token simulados; Firestore local. |
+| CA-02 | `test_ca02_ca03_edit_listing_data_and_photos`: todos los campos editables con valores válidos, PATCH y relectura Firestore; `test_patch_rejects_invalid_values_for_every_editable_field` valida cada campo inválido y comprueba 400 sin escritura. | **Pasa con mocks/emulador.** No se probó la UI. |
+| CA-03 | `test_ca02_ca03_edit_listing_data_and_photos`, `test_ca09_multipart_photo_edition_and_cleanup`, `test_invalid_multipart_photo_preserves_existing_listing`, `test_edit_http_saves_interleaved_photos`: orden persistido, conservación, retirada, alta multipart y rechazo de foto inválida/sin fotos. | **Pasa con Azure mock.** No hubo acceso a Azure real. |
+| CA-04 | `test_ca04_pause_and_reactivate`: ACTIVE/PAUSED, explorador, filtro de ciudad, decisión previa PASS, tarjeta pausada, reintentos y versión antigua tras otra transición. | **Pasa con mocks/emulador.** No se verificó un navegador ni dispositivo real. |
+| CA-05 | `test_ca05_withdraw_listing_and_notifications`: retirada desde anuncio con matches, historial conservado, tarjeta antigua rechazada y exactamente dos avisos tras reintento. | **Pasa con mocks/emulador.** Avisos comprobados en Firestore, no entregados a un cliente externo. |
+| CA-06 | `test_ca06_pending_selection_proposal_blocks_edition_and_availability` y `test_selection_acceptance_races_safely_with_edit_and_withdrawal`: propuesta pendiente/aceptada; aceptación, edición y retirada concurrentes; verifica estado y relaciones finales. | **Pasa con mocks/emulador.** Carrera simultánea en hilos locales. |
+| CA-07 | `test_ca01_my_listings_query_isolation_and_actions`: otra cuenta SELLER obtiene 404 al consultar y editar. | **Pasa con mocks/emulador.** Bearer/perfil simulado; propiedad real en Firestore Emulator. |
+| CA-08 | `test_patch_rejects_invalid_values_for_every_editable_field`, `test_transition_rejects_non_positive_and_non_integer_versions`, `test_concurrent_edits_with_same_version_do_not_overwrite_silently`, `test_edit_response_keeps_its_version_if_a_later_edit_commits`: validación, dos transacciones simultáneas con v1 y respuesta vinculada a su escritura. | **Pasa con mocks/emulador.** Un PATCH confirma; el otro obtiene conflicto y el estado final conserva solo el cambio ganador. |
+| CA-09 | `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload`, `test_uncertain_commit_keeps_uploaded_photo_if_firestore_references_it`, `test_removed_photo_cleanup_is_durable_and_retryable`: rollback por fallo de serialización, fallo de Blob, respuesta incierta y reintento. | **Pasa con Azure mock/emulador.** No se simuló corte de red a Firestore, terminación abrupta ni Azure real. |
+
+## Ejecución y límites
+
+- Comando completo solicitado, desde `backend/`:
+  `npx.cmd --yes --package firebase-tools@15.34.1 firebase emulators:exec --project demo-swipehome-us4 --only auth,firestore --config tests/firebase.json ".venv\Scripts\python.exe -B manage.py test accounts properties --verbosity 2"`
+- Resultado: **280 tests correctos, 0 omitidos**, código 0. Después se añadieron
+  pruebas y aserciones finales de US10; el módulo completo
+  `properties.test_management` se ejecutó sobre el estado final:
+  **26/26 correctos**. No se repitió la suite completa.
+- `manage.py check` y `git diff --check`: correctos.
+- Auth y Firestore corrieron en emuladores locales; Azure Blob se simuló con
+  mocks. Las colecciones de gestión usan prefijos aleatorios. No se usaron
+  servicios/credenciales reales ni se modificó frontend o dependencias.
+- Límites pendientes: no se ejecutaron tests de frontend porque no cambió la
+  interfaz; no se verificó Azure real, despliegue, entrega externa de avisos ni
+  corte de red o caída abrupta del proceso durante una subida. `npm audit` no se
+  ejecutó ni se modificó.
