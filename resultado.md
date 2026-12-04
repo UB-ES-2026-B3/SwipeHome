@@ -722,3 +722,52 @@ La suite contiene 10 casos directos de gestión y 17 de selección definitiva. C
   interfaz; no se verificó Azure real, despliegue, entrega externa de avisos ni
   corte de red o caída abrupta del proceso durante una subida. `npm audit` no se
   ejecutó ni se modificó.
+
+---
+
+# US10.8 — Recorrido completo de gestión de inmuebles
+
+## Cambios realizados
+
+- Se añadió un recorrido de Chromium con rutas reales de lista, edición,
+  explorador, matches y notificaciones, manteniendo Auth/API en fixtures locales.
+- Se probó edición de campos y fotografías, orden, reconsulta, estados,
+  preferencias, confirmación de retirada, aviso y anuncio cerrado.
+- Se corrigió el harness de componentes para declarar viewport móvil y recrear
+  el router al montar una cuenta/ruta de prueba. No se modificó lógica de producto.
+
+## Trazabilidad CA
+
+| CA | Prueba y método | Resultado y límite |
+|---|---|---|
+| CA-01 | `US10.8 recorrido vendedor-comprador persiste, filtra y comunica estados` abre «Mis inmuebles»; `test_ca01_my_listings_query_isolation_and_actions` verifica propiedad y disponibilidad con Firestore Emulator. | **Pasa con mocks/emulador.** UI y auth fixture; la consulta propia/ajena se valida en backend con token/perfil simulados. |
+| CA-02 | Flujo UI edita título, localidad y precio y reconsulta el listado; `test_ca02_ca03_edit_listing_data_and_photos` guarda y relee en Firestore Emulator. | **Pasa con mocks/emulador.** La UI muestra una respuesta fixture; Firestore aporta la persistencia backend, no una sesión web real. |
+| CA-03 | Flujo UI añade y reordena foto; `test_ca02_ca03_edit_listing_data_and_photos`, `test_edit_http_saves_interleaved_photos` y `test_invalid_multipart_photo_preserves_existing_listing` verifican orden, conservación y rechazo. | **Pasa con Azure mock.** No se conectó Azure real. |
+| CA-04 | Flujo UI pausa (explorador vacío), reactiva y aplica filtros; `test_ca04_pause_and_reactivate` comprueba disponibilidad, filtros y decisión previa. | **Pasa con mocks/emulador.** Respuestas del navegador fixture; elegibilidad real de exploración probada en Firestore Emulator. |
+| CA-05 | Flujo UI cancela y confirma retirada, ve el cierre en matches y el aviso; `test_ca05_withdraw_listing_and_notifications` comprueba historial, tarjeta antigua y avisos sin duplicados al reintentar. | **Pasa con mocks/emulador.** Aviso UI fixture; persistencia/idempotencia en Firestore Emulator, sin entrega externa. |
+| CA-06 | `US 10.2 anuncio cerrado no se puede editar`, `US 10.2 bloqueo por propuesta o cierre`, `test_ca06_pending_selection_proposal_blocks_edition_and_availability` y `test_selection_acceptance_races_safely_with_edit_and_withdrawal`. | **Pasa con mocks/emulador.** Bloqueos UI mockeados; restricciones y carrera backend probadas con Firestore Emulator e hilos concurrentes. |
+| CA-07 | `test_ca01_my_listings_query_isolation_and_actions` consulta/edita anuncio propio y ajeno; el flujo muestra Mis inmuebles. | **Pasa con mocks/emulador.** Auth de UI mockeada; el backend comprueba que la cuenta ajena recibe 404. |
+| CA-08 | Flujos UI de conflicto/error/reintento y `US10.8 tarjeta antigua no registra interés tras cierre`; backend `test_patch_rejects_invalid_values_for_every_editable_field` y `test_concurrent_edits_with_same_version_do_not_overwrite_silently`. | **Pasa con mocks/emulador.** Errores UI fixture; concurrencia real entre hilos y estado ganador en Firestore Emulator. |
+| CA-09 | `test_ca09_multipart_photo_edition_and_cleanup`, `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload` y `test_removed_photo_cleanup_is_durable_and_retryable`. | **Pasa con Azure mock/emulador.** Fallos inyectados; no se simuló terminación abrupta ni se usaron servicios reales. |
+
+## Validación y límites
+
+- Chromium local: `node --test component/flows.spec.mjs`, **21/21**. El
+  explorador, filtro, lista y notificación se prueban en la UI; viewport móvil
+  390×844 y escritorio 1280×900, ambos emulados en escritorio.
+- Frontend: `npm test` **39/39**, `npm run lint` y `npm run build` correctos.
+- Backend, desde `backend/`, con el comando del README:
+  `npx.cmd --yes --package firebase-tools@15.34.1 firebase emulators:exec --project demo-swipehome-us4 --only auth,firestore --config tests/firebase.json ".venv\Scripts\python.exe -B manage.py test accounts properties --verbosity 2"`
+  Resultado: **283 tests, OK**, código 0; emuladores Auth/Firestore locales y
+  Azure Blob mock.
+- Suposición: los contratos y decisiones del backend de US10.7 siguen siendo
+  la fuente de verdad para permisos, conflicto y elegibilidad. Los fixtures
+  modelan sus respuestas, no sustituyen integración real de navegador/backend.
+- La reconsulta UI tras volver a la lista se simula con fixture; no es una
+  recarga del navegador contra Firestore. La persistencia backend sí se
+  consulta en el test de Firestore Emulator.
+- Correcciones limitadas al harness: meta viewport ausente y router no recreado
+  al cambiar la cuenta/ruta simulada. No se detectó ni corrigió defecto de
+  producto en esta US.
+- No se probaron dispositivos móviles físicos ni Azure/Firebase de producción.
+  No se cambió dependencia y `npm audit` no se ejecutó por estar fuera de alcance.

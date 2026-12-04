@@ -4,10 +4,12 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import react from '@vitejs/plugin-react'
 import { createServer } from 'vite'
+import { assertNoOverflow } from '../e2e/browser-app.mjs'
 import { startChromium, waitFor } from '../e2e/chromium.mjs'
 
 const mocks = new Map([
   ['../api/properties', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
+  ['../api/notifications', fileURLToPath(new URL('./notifications.mock.mjs', import.meta.url))],
   ['../hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
 ])
 let browser, server, origin
@@ -49,7 +51,7 @@ after(async () => {
 
 function component(name, view, options, assertions) {
   test(name, { timeout: 45000 }, async () => {
-    const tab = await browser.tab()
+    const tab = await browser.tab(options.viewport)
     try {
       await tab.navigate(origin + '/component/index.html')
       await waitFor(() => tab.evaluate(() => Boolean(window.qa)), 'React listo para montar')
@@ -70,6 +72,203 @@ const release = (tab, key) => tab.evaluate((name) => window.qa.release(name), ke
 const disabled = (tab, selector) => tab.evaluate((query) => document.querySelector(query).disabled, selector)
 const hasButton = (tab, title) => tab.evaluate((label) =>
   [...document.querySelectorAll('button')].some((button) => button.innerText.trim() === label), title)
+
+component('US10.8 recorrido vendedor-comprador persiste, filtra y comunica estados', 'Journey', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  viewport: { width: 390, height: 844, mobile: true },
+  replies: {
+    getMyProperties: [
+      success({ items: [{ ...home, version: 1, photos: [
+        'data:image/png;base64,iVBORw0KGgo=',
+        'data:image/png;base64,iVBORw0KGgoB',
+      ], can_edit: true, can_pause: true, can_withdraw: true }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', version: 2,
+        photos: ['data:image/png;base64,iVBORw0KGgo=', 'blob:added-photo', 'data:image/png;base64,iVBORw0KGgoB'],
+        can_edit: true, can_pause: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'PAUSED',
+        version: 3, photos: ['data:image/png;base64,iVBORw0KGgo='], can_edit: true, can_reactivate: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'PAUSED',
+        version: 3, can_edit: true, can_reactivate: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'ACTIVE',
+        version: 4, can_edit: true, can_pause: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'ACTIVE',
+        version: 4, can_edit: true, can_pause: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'CLOSED',
+        closure_reason: 'WITHDRAWN', version: 5, can_edit: false,
+      }] }),
+    ],
+    getPropertyForEditing: [success({
+      ...home, version: 1, photos: [
+        'data:image/png;base64,iVBORw0KGgo=',
+        'data:image/png;base64,iVBORw0KGgoB',
+      ], can_edit: true,
+    })],
+    savePropertyEdit: [success({ id: 'home', version: 2 })],
+    changePropertyAvailability: [
+      success({ id: 'home', availability: 'PAUSED', version: 3 }),
+      success({ id: 'home', availability: 'ACTIVE', version: 4 }),
+      success({ id: 'home', availability: 'CLOSED', version: 5 }),
+    ],
+    exploreProperties: [
+      success(page([])),
+      success(page([{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00',
+        photos: ['data:image/png;base64,iVBORw0KGgo='],
+      }])),
+      success(page([{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00',
+        photos: ['data:image/png;base64,iVBORw0KGgo='],
+      }])),
+      success(page([])),
+    ],
+    getSearchPreferences: [success(defaults)],
+    getFilterOptions: [success({ cities: ['Girona'] })],
+    saveSearchPreferences: [success({ ...defaults, city: 'Girona', max_price: '1200.00' })],
+    getConfirmedMatches: [success(page([{
+      ...candidate('match-home', 'Ana'),
+      listing: {
+        ...home, title: 'Piso reformado', availability: 'CLOSED', closure_reason: 'WITHDRAWN',
+      },
+    }]))],
+    getNotifications: [success(page([{
+      id: 'withdrawal-notice',
+      type: 'LISTING_CLOSED',
+      message: 'La vivienda ya no está disponible: Retirada por el propietario.',
+      created_at: stamp,
+      listing: { title: 'Piso reformado' },
+    }]))],
+  },
+}, async (tab) => {
+  const desktop = await browser.tab()
+  await desktop.navigate(origin + '/component/index.html')
+  await waitFor(() => desktop.evaluate(() => Boolean(window.qa)), 'React listo en escritorio')
+  await desktop.evaluate((options) => window.qa.mount('Journey', options), {
+    path: '/vendedor/inmuebles', role: 'SELLER',
+    replies: { getMyProperties: [success({ items: [{ ...home, version: 1, can_edit: true }] })] },
+  })
+  await desktop.text('Mis inmuebles')
+  await assertNoOverflow(desktop, 1280)
+
+  await tab.text('Mis inmuebles')
+  await assertNoOverflow(tab, 390)
+  await tab.keyboardClick('Editar inmueble')
+  await tab.text('Editar inmueble')
+  await tab.fill('#property-title', 'Piso reformado')
+  await tab.fill('#property-city', 'Girona')
+  await tab.fill('#property-price', '1100')
+  await tab.evaluate(() => {
+    const input = document.querySelector('#property-photos-input')
+    const files = new DataTransfer()
+    files.items.add(new File([new Uint8Array([0xff, 0xd8, 0xff, 0x00])], 'added.jpg', { type: 'image/jpeg' }))
+    input.files = files.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.text('Fotografía 3 · Nueva')
+  await tab.click('Mover fotografía 3 hacia delante')
+  await assertNoOverflow(tab, 390)
+  await tab.click('Guardar cambios')
+  await tab.text('Cambios guardados')
+  assert.deepEqual(await tab.evaluate(() => {
+    const [, values, photos, version] = window.qa.calls.find((call) => call.name === 'savePropertyEdit').args
+    return {
+      title: values.title,
+      city: values.city,
+      price: values.price,
+      photos: photos.map((photo) => photo.file ? photo.file.name : photo.preview),
+      version,
+    }
+  }), {
+    title: 'Piso reformado',
+    city: 'Girona',
+    price: '1100',
+    photos: ['data:image/png;base64,iVBORw0KGgo=', 'added.jpg', 'data:image/png;base64,iVBORw0KGgoB'],
+    version: 1,
+  })
+
+  await tab.click('Volver a mis inmuebles')
+  await tab.text('Piso reformado')
+  assert.equal(await tab.evaluate(() => document.querySelector('.seller-properties__card img').getAttribute('src')),
+    'data:image/png;base64,iVBORw0KGgo=')
+  await tab.keyboardClick('Pausar')
+  await tab.text('Inmueble pausado.')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Pausado')), true)
+  assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [['home', 'pausar', 2]])
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-unmatched', replies: window.qa.replies,
+  }))
+  await tab.text('No hay más viviendas por explorar.')
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/vendedor/inmuebles', role: 'SELLER', replies: window.qa.replies,
+  }))
+  await tab.text('Estado: Pausado')
+  await tab.click('Reactivar')
+  await tab.text('Inmueble reactivado.')
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-new', replies: window.qa.replies,
+  }))
+  await tab.text('Piso reformado')
+  await assertNoOverflow(tab, 390)
+  await tab.click('Filtros')
+  await tab.text('Preferencias de búsqueda')
+  await tab.evaluate(() => {
+    const city = document.querySelector('#pref-city')
+    city.value = 'Girona'
+    city.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.fill('#pref-max-price', '1200')
+  await tab.keyboardClick('Aplicar filtros')
+  await tab.text('Piso reformado')
+  await waitFor(async () => (await calls(tab, 'exploreProperties')).length === 2, 'explorador actualizado con filtros')
+  assert.deepEqual(await calls(tab, 'saveSearchPreferences'), [[{
+    city: 'Girona', postal_code: null, min_price: null, max_price: '1200',
+    min_area: null, max_area: null, bedrooms: null, min_bathrooms: null,
+    people_offered: null, is_shared: null,
+  }]])
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-rated', replies: window.qa.replies,
+  }))
+  await tab.text('No hay más viviendas por explorar.')
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/vendedor/inmuebles', role: 'SELLER', replies: window.qa.replies, confirmResult: false,
+  }))
+  await tab.text('Piso reformado')
+  await tab.click('Retirar')
+  assert.equal((await calls(tab, 'changePropertyAvailability')).length, 0)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Activo')), true)
+  await tab.evaluate(() => { window.qa.confirmResult = true })
+  await tab.click('Retirar')
+  await tab.text('Inmueble retirado; su historial se conserva.')
+  await tab.text('Estado: Cerrado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Retirado por el propietario')), true)
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/matches', role: 'BUYER', replies: window.qa.replies,
+  }))
+  await tab.text('Anuncio cerrado')
+  await tab.click('Notificaciones')
+  await tab.text('La vivienda ya no está disponible: Retirada por el propietario.')
+  await tab.text('Piso reformado')
+  await assertNoOverflow(tab, 390)
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('.notifications-page__item').length), 1)
+  assert.deepEqual(await tab.evaluate(() => window.qa.unexpected), [])
+})
 
 component('US 10.1 estados, paginación y gestión de inmuebles', 'SellerPropertiesPage', {
   path: '/vendedor/inmuebles',
@@ -128,6 +327,20 @@ component('US 10.1 error, reintento y lista vacía', 'SellerPropertiesPage', {
   await tab.click('Reintentar')
   await tab.text('Todavía no tienes inmuebles publicados.')
   assert.equal(await tab.evaluate(() => document.querySelector('a[href="/publicar"]').textContent), 'Publicar inmueble')
+})
+
+component('US10.8 tarjeta antigua no registra interés tras cierre', 'BuyerHome', {
+  replies: {
+    exploreProperties: [success(page([home])), success(page([]))],
+    decideProperty: [error(409, 'El anuncio ya no está disponible.')],
+  },
+}, async (tab) => {
+  await tab.text(home.title)
+  await tab.keyboardClick('Me interesa')
+  await tab.text('No hay más viviendas por explorar.')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [['home', 'LIKE']])
+  assert.equal(await tab.evaluate(() => document.querySelector('.buyer-swipe-card')), null)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('¡Match confirmado!')), false)
 })
 
 component('US 10.1 reactivación y retirada', 'SellerPropertiesPage', {

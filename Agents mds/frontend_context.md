@@ -61,6 +61,20 @@ persistencia Firestore de la UI. Persistencia backend del aviso SELLER tras
 re-login sí se probó aparte en Auth/Firestore Emulator. En este árbol no existe
 el productor de confirmación US5 para aviso BUYER; ese evento queda no verificado.
 
+## US10.8 — recorrido vendedor-comprador
+
+El recorrido de navegador con Chromium local cubre consulta de «Mis inmuebles»,
+edición de campos/fotos, reconsulta, pausa/reactivación, filtros, retirada
+confirmada/cancelada, aviso y anuncio cerrado en matches. Teclado y desbordamiento
+se comprobaron en 390×844 y 1280×900. La API y Auth de esta UI se sustituyen por
+fixtures; la reconsulta visual no es persistencia del navegador en Firestore.
+
+`node --test component/flows.spec.mjs`: **21/21**; `npm test`: **39/39**;
+lint/build pasan. La suite backend se volvió a ejecutar con Auth/Firestore
+Emulator y Azure Blob mock: **283/283**. La evidencia por CA y los límites
+están en [frontend README](../frontend/README.md) y [resultado.md](../resultado.md).
+No se usaron servicios reales ni dispositivos móviles físicos.
+
 <details>
 <summary>Historial anterior a US4 (conservado como referencia)</summary>
 

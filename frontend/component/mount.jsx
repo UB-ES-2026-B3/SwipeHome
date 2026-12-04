@@ -7,13 +7,14 @@ import { SearchPreferencesForm } from '../src/components/SearchPreferencesForm'
 import { BuyerHome } from '../src/pages/BuyerHome'
 import { BuyerMatchesPage } from '../src/pages/BuyerMatchesPage'
 import { BuyerProposalsPage } from '../src/pages/BuyerProposalsPage'
+import { Journey } from './journey.jsx'
 import '../src/index.css'
 
-const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage }
+const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage, Journey }
 const root = createRoot(document.getElementById('root'))
 const deferred = new Map()
 const logout = async () => true
-window.confirm = (message) => { window.qa.confirmations.push(message); return true }
+window.confirm = (message) => { window.qa.confirmations.push(message); return window.qa.confirmResult }
 
 window.qa = {
   calls: [],
@@ -26,10 +27,12 @@ window.qa = {
     this.calls = []
     this.confirmations = []
     this.unexpected = []
-    this.auth = { user: { name: 'Cuenta de prueba', uid: 'fixture', role: options.role || 'BUYER' }, logout, expireSession: logout }
+    this.mountCount = (this.mountCount || 0) + 1
+    this.confirmResult = options.confirmResult ?? true
+    this.auth = { user: { name: 'Cuenta de prueba', uid: options.uid || 'fixture', role: options.role || 'BUYER' }, logout, expireSession: logout }
     const Component = components[name]
     root.render(
-      <MemoryRouter initialEntries={[options.path || '/']}>
+      <MemoryRouter key={this.mountCount} initialEntries={[options.path || '/']}>
         <Routes>
           {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles/:propertyId/editar" element={<Component />} />}
           {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles" element={<p>Lista de inmuebles</p>} />}

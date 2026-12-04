@@ -866,6 +866,17 @@ suite completa. El contrato y evidencia detallada están en
 [Agents mds/us10_backend.md](<../Agents mds/us10_backend.md>) y
 [resultado.md](../resultado.md). No se modificó el frontend.
 
+## US10.8: regresión backend para la interfaz de gestión
+
+No se modificó la lógica backend en US10.8. Se volvió a ejecutar el comando
+completo anterior con Auth y Firestore Emulator del proyecto demo; **283 tests
+pasaron**, incluida la propiedad de anuncios, persistencia, restricciones,
+concurrencia, retirada y recuperación de fotos. Azure Blob se simula; no se
+usaron servicios/credenciales reales. La comprobación de interfaz usa Chromium
+local con Auth/API mockeados, por lo que no representa persistencia visual
+directa en Firestore. La tabla US10.8 por CA está en
+[frontend README](<../frontend/README.md>) y [resultado.md](../resultado.md).
+
 ## US11.3–US11.7 · Conversaciones con match
 
 BUYER y SELLER pueden abrir una sola conversación por match CONFIRMED,

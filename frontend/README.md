@@ -189,3 +189,41 @@ interceptaron con fixtures. Se comprobó:
 El backend de US6.8 ya verificó aparte persistencia, duplicados concurrentes,
 cambio de contraseña y revocación con Auth/Firestore Emulator. No se desplegó
 Firebase ni se probó en producción en esta US.
+
+## Verificación US10.8 — recorrido de gestión de inmuebles
+
+El recorrido de Chromium abre las páginas reales de la SPA con el transporte de
+Auth/API sustituido por fixtures locales; no usa Firebase ni Azure desde el
+navegador. `Journey` recorre vendedor, edición, explorador, filtros, matches y
+notificaciones. Reconsulta la lista después de guardar/transicionar, comprueba
+la cancelación de retirada, y prueba teclado y viewports 390×844 y 1280×900.
+La reconsulta visual usa fixtures; la persistencia en Firestore se verifica por
+separado con la suite backend y los datos de imagen con mocks de Azure Blob.
+
+Desde `frontend/`, ejecutar los flujos de navegador requiere Chromium local:
+
+```powershell
+$env:SWIPEHOME_E2E_CHROME = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+node --test component/flows.spec.mjs
+npm test
+npm run lint
+npm run build
+```
+
+| CA | Prueba y método | Resultado y límite |
+|---|---|---|
+| CA-01 | `US10.8 recorrido vendedor-comprador persiste, filtra y comunica estados` consulta «Mis inmuebles»; `test_ca01_my_listings_query_isolation_and_actions` verifica propietario y disponibilidad en Firestore Emulator. | **Pasa con mocks/emulador.** UI con auth/API mock; identidad/aislamiento comprobados en backend, no en sesión real de navegador. |
+| CA-02 | El flujo edita título, localidad y precio y vuelve a consultar la lista; `test_ca02_ca03_edit_listing_data_and_photos` guarda y relee los datos. | **Pasa con mocks/emulador.** La UI reconsulta fixture; la persistencia real de cliente se limita a Firestore Emulator. |
+| CA-03 | El flujo añade y reordena una foto; `test_ca02_ca03_edit_listing_data_and_photos`, `test_edit_http_saves_interleaved_photos` y `test_invalid_multipart_photo_preserves_existing_listing` verifican persistencia, orden y rechazo. | **Pasa con Azure mock.** No se subió a Azure real. |
+| CA-04 | El flujo pausa y muestra explorador vacío, reactiva y aplica filtros; `test_ca04_pause_and_reactivate` cubre disponibilidad, filtros y valoraciones previas. | **Pasa con mocks/emulador.** La elegibilidad de Compradores la garantiza y verifica el backend, no un servicio real desde el navegador. |
+| CA-05 | El flujo cancela y confirma retirada, ve el cierre en matches y el aviso; `test_ca05_withdraw_listing_and_notifications` comprueba historial e idempotencia de avisos. | **Pasa con mocks/emulador.** Aviso renderizado desde fixture; persistencia y ausencia de duplicados en Firestore Emulator. |
+| CA-06 | `US 10.2 anuncio cerrado no se puede editar`, `US 10.2 bloqueo por propuesta o cierre` y `test_ca06_pending_selection_proposal_blocks_edition_and_availability`. | **Pasa con mocks/emulador.** Restricciones visuales mockeadas; bloqueo de negocio probado en Firestore Emulator. |
+| CA-07 | `test_ca01_my_listings_query_isolation_and_actions` consulta/edita anuncios propios y ajenos; el flujo muestra el listado del vendedor. | **Pasa con mocks/emulador.** Auth del navegador mockeada; el backend verifica el 404 de otra cuenta. |
+| CA-08 | Flujos de conflicto, error, reintento y tarjeta antigua; `test_patch_rejects_invalid_values_for_every_editable_field` y `test_concurrent_edits_with_same_version_do_not_overwrite_silently`. | **Pasa con mocks/emulador.** Errores UI con fixtures; carrera de escrituras probada en Firestore Emulator. |
+| CA-09 | `test_ca09_multipart_photo_edition_and_cleanup`, `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload` y `test_removed_photo_cleanup_is_durable_and_retryable`. | **Pasa con Azure mock/emulador.** No se simuló caída abrupta ni se usaron servicios reales. |
+
+Resultado ejecutado: `node --test component/flows.spec.mjs` **21/21**;
+`npm test` **39/39**; lint y build terminan correctamente. El comando de
+backend con Auth/Firestore Emulator indicado en [README backend](../backend/README.md)
+pasó **283 tests**. Ni la UI ni la suite usaron credenciales o servicios de
+producción; `npm audit` no se ejecutó y no se cambiaron dependencias.

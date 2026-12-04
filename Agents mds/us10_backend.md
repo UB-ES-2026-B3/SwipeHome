@@ -166,3 +166,13 @@ pruebas de gestión asignan colecciones Firestore con prefijos aleatorios y
 simulan Azure Blob; no se usan credenciales ni servicios de producción. El
 resultado exacto y los límites están en [resultado.md](../resultado.md). No se
 modificó ni verificó la interfaz frontend.
+
+## Regresión relacionada US10.8
+
+Sin cambios backend, se volvió a ejecutar el comando completo de Auth/Firestore
+Emulator para validar el recorrido desde la interfaz: **283 tests pasaron**.
+Azure Blob sigue mockeado y la autenticación de las pruebas de gestión simulada.
+La UI se probó aparte en Chromium local con Auth/API fixture; no se conectó el
+navegador a Firestore. El detalle por CA está en
+[frontend_context.md](frontend_context.md), [frontend README](../frontend/README.md)
+y [resultado.md](../resultado.md).
