@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getConfirmedMatches } from '../api/properties'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { OpenConversationButton } from '../components/OpenConversationButton'
 import { PropertyDetails, PropertyPrice } from '../components/PropertyDetails'
 import { useAuth } from '../hooks/useAuth'
 
@@ -35,6 +36,7 @@ function MatchCard({ match }) {
             <time dateTime={match.confirmed_at}>{confirmationDate.format(new Date(match.confirmed_at))}</time>
           </dd></div>
         </dl>
+        <OpenConversationButton matchId={match.id} otherName={match.seller?.name} />
         {hasDetails && (
           <button type="button" className="btn btn--ghost uniform-action" aria-expanded={expanded}
             aria-controls={detailsId} onClick={() => setExpanded(!expanded)}>
