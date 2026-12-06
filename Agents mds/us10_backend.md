@@ -150,29 +150,44 @@ en los anuncios nuevos.
 |---|---|---|
 | CA-01 | `test_ca01_my_listings_query_isolation_and_actions` | Pasa con Firestore Emulator; perfil/token Firebase simulados en estas pruebas. |
 | CA-02 | `test_ca02_ca03_edit_listing_data_and_photos` | Pasa con Firestore Emulator: campos editables guardados y reconsultados. |
-| CA-03 | `test_ca02_ca03_edit_listing_data_and_photos`, `test_ca09_multipart_photo_edition_and_cleanup`, `test_invalid_multipart_photo_preserves_existing_listing`, `test_edit_http_saves_interleaved_photos` | Pasa con Firestore Emulator y Azure Blob mock; orden combinado persistido, conservación, alta, retirada, archivo inválido y rechazo sin fotos comprobados. Azure real no probado. |
+| CA-03 | `test_ca02_ca03_edit_listing_data_and_photos`, `test_ca09_multipart_photo_edition_and_cleanup`, `test_invalid_multipart_photo_preserves_existing_listing`, `test_edit_http_saves_interleaved_photos`; E2E Azurite de US10.8 | Pasa con Firestore Emulator, Azure Blob mock y Azurite local: orden combinado, conservación, alta, retirada, archivo inválido, rechazo sin fotos y eliminación efectiva del blob. Azure real no probado. |
 | CA-04 | `test_ca04_pause_and_reactivate` | Pasa con Firestore Emulator; exploración, filtros, decisión previa y reintentos comprobados. |
 | CA-05 | `test_ca05_withdraw_listing_and_notifications` | Pasa con Firestore Emulator; cierre, historial, tarjeta antigua y exactamente dos avisos tras reintento. |
 | CA-06 | `test_ca06_pending_selection_proposal_blocks_edition_and_availability`, `test_selection_acceptance_races_safely_with_edit_and_withdrawal` | Pasa con Firestore Emulator; pendiente/aceptada y carrera simultánea de aceptación, edición y retirada. |
 | CA-07 | `test_ca01_my_listings_query_isolation_and_actions` | Pasa con Firestore Emulator; vendedor ajeno obtiene 404 al consultar o editar. Autenticación se simula. |
 | CA-08 | `test_patch_rejects_invalid_values_for_every_editable_field`, `test_concurrent_edits_with_same_version_do_not_overwrite_silently`, `test_edit_response_keeps_its_version_if_a_later_edit_commits` | Pasa; campos inválidos devuelven 400, una de dos escrituras simultáneas con v1 obtiene 409 y una respuesta concurrente conserva la versión propia. |
-| CA-09 | `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload`, `test_uncertain_commit_keeps_uploaded_photo_if_firestore_references_it`, `test_removed_photo_cleanup_is_durable_and_retryable` | Pasa con Firestore Emulator y Azure Blob mock; serialización rechazada, commit incierto, errores de subida y reintento comprobados. No se simularon caída abrupta, corte de red a Firestore ni Azure real. |
+| CA-09 | Fallos inyectados en `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload`, `test_uncertain_commit_keeps_uploaded_photo_if_firestore_references_it`, `test_removed_photo_cleanup_is_durable_and_retryable`; E2E Azurite verifica blob ausente y cola procesada. | Pasa con Firestore Emulator, Azure mock y Azurite local. No se simularon caída abrupta, corte de red a Firestore ni Azure real. |
 
-La suite completa pasó 280 pruebas con Auth y Firestore Emulator locales, usando
-el comando documentado en el README, antes de añadir las últimas pruebas de
-US10. Sobre el estado final, el módulo completo `properties.test_management`
-pasó **26/26** con los emuladores; no se repitió la suite backend completa. Las
-pruebas de gestión asignan colecciones Firestore con prefijos aleatorios y
-simulan Azure Blob; no se usan credenciales ni servicios de producción. El
-resultado exacto y los límites están en [resultado.md](../resultado.md). No se
-modificó ni verificó la interfaz frontend.
+La ejecución única de `python -m qa.run --suite all` encontró 286 tests
+unitarios Django (188 pasaron, 98 omitidos sin emuladores), 24/24 componentes,
+290/290 integración y 9/9 E2E; `npm test` pasó 39/39. `npm run lint` y
+`npm run build` también pasaron. El resumen por suite y el detalle del E2E
+están en [resultado.md](../resultado.md).
 
-## Regresión relacionada US10.8
+La corrección mínima de backend hace que `_blob_name_for_url` extraiga el
+prefijo completo del contenedor desde `container.url`, en vez de asumir que
+`/<container>/` empieza en la raíz. El endpoint de Azurite incorpora
+`/<account>/`; se omitía el borrado y la cola se marcaba procesada porque no se
+trataba el nombre nulo como fallo. Ahora el test
+`test_blob_name_validation_supports_azurite_account_path` verifica la ruta
+Azurite, y `test_seller_edits_photos_and_coordinates_lifecycle_with_buyers`
+comprueba en Azurite que el blob se eliminó y la cola queda coherente.
 
-Sin cambios backend, se volvió a ejecutar el comando completo de Auth/Firestore
-Emulator para validar el recorrido desde la interfaz: **283 tests pasaron**.
-Azure Blob sigue mockeado y la autenticación de las pruebas de gestión simulada.
-La UI se probó aparte en Chromium local con Auth/API fixture; no se conectó el
-navegador a Firestore. El detalle por CA está en
-[frontend_context.md](frontend_context.md), [frontend README](../frontend/README.md)
-y [resultado.md](../resultado.md).
+La URL de Azure Blob Storage usa host y ruta del contenedor configurados, de
+modo que la extracción mantiene compatibilidad por estructura; no se probó
+Azure real. Las pruebas usan colecciones Firestore con prefijos aleatorios y
+Auth/Firestore Emulator/Azurite local, sin credenciales ni servicios de
+producción. Resultados finales en [resultado.md](../resultado.md).
+
+## Regresión de navegador relacionada US10.8
+
+La regresión E2E fallaba antes del fix porque Azurite incluye el prefijo de
+cuenta. Después del cambio, el mismo E2E confirma que el nombre retirado no está
+en el listado de blobs y que la cola contiene un único registro con
+`processed=true`, `attempts=0`.
+
+En UI, `BuyerHome` renderizaba el mensaje 409 dentro de la tarjeta retirada.
+Ahora el alert se coloca en el explorador, fuera de la tarjeta; componente y E2E
+confirman su visibilidad posterior al refresco y ausencia de un nuevo swipe.
+El harness libera también cada contexto Chromium al terminar y el recorrido
+reutiliza la pestaña Seller al cambiar a viewport desktop.

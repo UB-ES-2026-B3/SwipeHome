@@ -389,7 +389,7 @@ def _blob_name_for_url(container, photo_url):
     if not isinstance(container_url, str) or not container_url:
         return None
     configured = urlsplit(container_url)
-    expected_path = f"/{container.container_name}/"
+    expected_path = f"{configured.path.rstrip('/')}/"
     if parsed.scheme != configured.scheme or parsed.netloc != configured.netloc:
         return None
     if not parsed.path.startswith(expected_path):

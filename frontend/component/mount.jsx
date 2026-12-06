@@ -7,10 +7,11 @@ import { SearchPreferencesForm } from '../src/components/SearchPreferencesForm'
 import { BuyerHome } from '../src/pages/BuyerHome'
 import { BuyerMatchesPage } from '../src/pages/BuyerMatchesPage'
 import { BuyerProposalsPage } from '../src/pages/BuyerProposalsPage'
+import App from '../src/App'
 import { Journey } from './journey.jsx'
 import '../src/index.css'
 
-const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage, Journey }
+const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage, Journey, App }
 const root = createRoot(document.getElementById('root'))
 const deferred = new Map()
 const logout = async () => true
@@ -29,15 +30,25 @@ window.qa = {
     this.unexpected = []
     this.mountCount = (this.mountCount || 0) + 1
     this.confirmResult = options.confirmResult ?? true
-    this.auth = { user: { name: 'Cuenta de prueba', uid: options.uid || 'fixture', role: options.role || 'BUYER' }, logout, expireSession: logout }
+    this.auth = {
+      user: options.user === undefined
+        ? { name: 'Cuenta de prueba', uid: options.uid || 'fixture', role: options.role || 'BUYER' }
+        : options.user,
+      loading: false,
+      setUser: (user) => { this.auth.user = user },
+      logout,
+      expireSession: logout,
+    }
     const Component = components[name]
     root.render(
       <MemoryRouter key={this.mountCount} initialEntries={[options.path || '/']}>
-        <Routes>
-          {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles/:propertyId/editar" element={<Component />} />}
-          {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles" element={<p>Lista de inmuebles</p>} />}
-          <Route path="*" element={<Component />} />
-        </Routes>
+        {name === 'App' ? <Component /> : (
+          <Routes>
+            {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles/:propertyId/editar" element={<Component />} />}
+            {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles" element={<p>Lista de inmuebles</p>} />}
+            <Route path="*" element={<Component />} />
+          </Routes>
+        )}
       </MemoryRouter>,
     )
   },

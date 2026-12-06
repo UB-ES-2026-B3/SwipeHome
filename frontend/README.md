@@ -214,16 +214,29 @@ npm run build
 |---|---|---|
 | CA-01 | `US10.8 recorrido vendedor-comprador persiste, filtra y comunica estados` consulta «Mis inmuebles»; `test_ca01_my_listings_query_isolation_and_actions` verifica propietario y disponibilidad en Firestore Emulator. | **Pasa con mocks/emulador.** UI con auth/API mock; identidad/aislamiento comprobados en backend, no en sesión real de navegador. |
 | CA-02 | El flujo edita título, localidad y precio y vuelve a consultar la lista; `test_ca02_ca03_edit_listing_data_and_photos` guarda y relee los datos. | **Pasa con mocks/emulador.** La UI reconsulta fixture; la persistencia real de cliente se limita a Firestore Emulator. |
-| CA-03 | El flujo añade y reordena una foto; `test_ca02_ca03_edit_listing_data_and_photos`, `test_edit_http_saves_interleaved_photos` y `test_invalid_multipart_photo_preserves_existing_listing` verifican persistencia, orden y rechazo. | **Pasa con Azure mock.** No se subió a Azure real. |
+| CA-03 | El flujo añade/reordena fotos; `test_ca02_ca03_edit_listing_data_and_photos`, `test_edit_http_saves_interleaved_photos`, `test_invalid_multipart_photo_preserves_existing_listing` y el E2E `test_seller_edits_photos_and_coordinates_lifecycle_with_buyers`. | **Pasa con mocks/Azurite local:** el E2E confirma que el blob retirado ya no existe. Azure real no probado. |
 | CA-04 | El flujo pausa y muestra explorador vacío, reactiva y aplica filtros; `test_ca04_pause_and_reactivate` cubre disponibilidad, filtros y valoraciones previas. | **Pasa con mocks/emulador.** La elegibilidad de Compradores la garantiza y verifica el backend, no un servicio real desde el navegador. |
 | CA-05 | El flujo cancela y confirma retirada, ve el cierre en matches y el aviso; `test_ca05_withdraw_listing_and_notifications` comprueba historial e idempotencia de avisos. | **Pasa con mocks/emulador.** Aviso renderizado desde fixture; persistencia y ausencia de duplicados en Firestore Emulator. |
 | CA-06 | `US 10.2 anuncio cerrado no se puede editar`, `US 10.2 bloqueo por propuesta o cierre` y `test_ca06_pending_selection_proposal_blocks_edition_and_availability`. | **Pasa con mocks/emulador.** Restricciones visuales mockeadas; bloqueo de negocio probado en Firestore Emulator. |
 | CA-07 | `test_ca01_my_listings_query_isolation_and_actions` consulta/edita anuncios propios y ajenos; el flujo muestra el listado del vendedor. | **Pasa con mocks/emulador.** Auth del navegador mockeada; el backend verifica el 404 de otra cuenta. |
-| CA-08 | Flujos de conflicto, error, reintento y tarjeta antigua; `test_patch_rejects_invalid_values_for_every_editable_field` y `test_concurrent_edits_with_same_version_do_not_overwrite_silently`. | **Pasa con mocks/emulador.** Errores UI con fixtures; carrera de escrituras probada en Firestore Emulator. |
-| CA-09 | `test_ca09_multipart_photo_edition_and_cleanup`, `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload` y `test_removed_photo_cleanup_is_durable_and_retryable`. | **Pasa con Azure mock/emulador.** No se simuló caída abrupta ni se usaron servicios reales. |
+| CA-08 | Flujos de validación/error/reintento y `US10.8 tarjeta antigua no registra interés tras cierre`; `test_patch_rejects_invalid_values_for_every_editable_field` y `test_concurrent_edits_with_same_version_do_not_overwrite_silently`. | **Pasa con fixtures/emulador:** la API rechaza tarjeta antigua sin crear swipe y el 409 permanece visible tras desaparecer la tarjeta. |
+| CA-09 | `test_ca09_multipart_photo_edition_and_cleanup`, pruebas de fallos inyectados y E2E con Azurite. | **Pasa con mock/emuladores locales:** blob retirado ausente y cola procesada con `attempts=0`. No se usaron servicios reales. |
 
-Resultado ejecutado: `node --test component/flows.spec.mjs` **21/21**;
-`npm test` **39/39**; lint y build terminan correctamente. El comando de
-backend con Auth/Firestore Emulator indicado en [README backend](../backend/README.md)
-pasó **283 tests**. Ni la UI ni la suite usaron credenciales o servicios de
-producción; `npm audit` no se ejecutó y no se cambiaron dependencias.
+La causa del borrado omitido era que el backend asumía una URL sin prefijo de
+cuenta, mientras Azurite incluye `/<account>/` delante de `/<container>/`.
+`_blob_name_for_url` ahora usa la ruta de `container.url`; una prueba unitaria
+verifica extracción correcta y rechazo de hosts ajenos. El E2E prueba la
+ausencia real del blob y el estado de la cola.
+
+El alert 409 estaba dentro de la tarjeta retirada por el refresh. `BuyerHome`
+lo presenta ahora fuera de la tarjeta; los tests de componente/E2E confirman
+mensaje visible y ningún interés nuevo.
+
+Verificación final ejecutada una vez con `python -m qa.run --suite all`:
+componentes 24/24, E2E 9/9, integración 290/290, tests Node 39/39 y unitarias
+Django 286 descubiertas (188 pasaron, 98 omitidas sin emuladores). Lint, build
+y `git diff --check` pasan. Auth/Firestore Emulator y Azurite son locales; no
+se usaron credenciales/servicios de producción ni hardware móvil físico. Azure
+real no se probó, no se cambiaron dependencias y `npm audit` no se ejecutó.
+Detalle por CA: [resultado.md](../resultado.md) y
+[docs/TESTING.md](../docs/TESTING.md).

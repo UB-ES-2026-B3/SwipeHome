@@ -845,36 +845,50 @@ de gestión se simula; no se usan servicios ni credenciales de producción.
 |---|---|---|
 | CA-01 | `test_ca01_my_listings_query_isolation_and_actions`: listado, estado y propiedad. Pasa con emulador/mocks. | Token y perfil simulados. |
 | CA-02 | `test_ca02_ca03_edit_listing_data_and_photos`: campos válidos persistidos y reconsultados. Pasa. | Sin UI. |
-| CA-03 | `test_ca02_ca03_edit_listing_data_and_photos`, `test_ca09_multipart_photo_edition_and_cleanup`, `test_invalid_multipart_photo_preserves_existing_listing`: orden combinado persistido, conservación, altas, retirada, imagen inválida y rechazo sin fotos. Pasa con Azure mock. | Azure real no probado. |
+| CA-03 | `test_ca02_ca03_edit_listing_data_and_photos`, `test_ca09_multipart_photo_edition_and_cleanup`, `test_invalid_multipart_photo_preserves_existing_listing` y `ManagementBrowserTests.test_seller_edits_photos_and_coordinates_lifecycle_with_buyers`: orden, conservación, altas, retirada y rechazo sin fotos. | Pasa con Azure mock y Azurite local: el E2E confirma que el blob retirado desaparece. Azure real no probado. |
 | CA-04 | `test_ca04_pause_and_reactivate`: exploración, filtro, decisión previa y reintentos. Pasa. | Sin navegador/dispositivo real. |
 | CA-05 | `test_ca05_withdraw_listing_and_notifications`: retirada, historial, tarjeta antigua y dos avisos pese al reintento. Pasa. | Avisos verificados en Firestore, no entregados externamente. |
 | CA-06 | `test_ca06_pending_selection_proposal_blocks_edition_and_availability`, `test_selection_acceptance_races_safely_with_edit_and_withdrawal`: bloqueos y carrera simultánea. Pasa. | Hilos locales, no procesos distribuidos. |
 | CA-07 | `test_ca01_my_listings_query_isolation_and_actions`: vendedor ajeno recibe 404 al consultar/editar. Pasa. | Autenticación simulada. |
 | CA-08 | `test_patch_rejects_invalid_values_for_every_editable_field`, `test_concurrent_edits_with_same_version_do_not_overwrite_silently`, `test_edit_response_keeps_its_version_if_a_later_edit_commits`: 400, conflicto concurrente y respuesta ligada a su versión. Pasa. | Concurrencia en hilos locales. |
-| CA-09 | `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload`, `test_uncertain_commit_keeps_uploaded_photo_if_firestore_references_it`, `test_removed_photo_cleanup_is_durable_and_retryable`: rollback, commit incierto y limpieza/reintento. Pasa con Azure mock. | No se simuló caída abrupta, corte de red a Firestore ni Azure real. |
+| CA-09 | Fallos inyectados en `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload`, `test_uncertain_commit_keeps_uploaded_photo_if_firestore_references_it` y `test_removed_photo_cleanup_is_durable_and_retryable`; E2E con Azurite comprueba blob ausente y cola procesada. | Pasa con mocks/emuladores locales. No se simuló caída abrupta, corte de red a Firestore ni Azure real. |
 
-Comando completo verificado desde `backend/`:
+Comando completo documentado desde `backend/`:
 
 ```powershell
 npx.cmd --yes --package firebase-tools@15.34.1 firebase emulators:exec --project demo-swipehome-us4 --only auth,firestore --config tests/firebase.json ".venv\Scripts\python.exe -B manage.py test accounts properties --verbosity 2"
 ```
 
-La suite completa pasó **280 tests, sin omisiones** antes de añadir las últimas
-pruebas de US10. Sobre el estado final, el módulo completo
-`properties.test_management` pasó **26/26** con emuladores; no se repitió la
-suite completa. El contrato y evidencia detallada están en
+En la ejecución única final de `python -m qa.run --suite all`, Django encontró
+286 tests unitarios (188 pasaron, 98 omitidos sin emuladores), integración
+290/290, E2E 9/9 y componentes 24/24; `npm test` pasó 39/39. Las pruebas usan
+Auth/Firestore Emulator y Azurite; no usan servicios ni credenciales de
+producción. El test unitario
+`test_blob_name_validation_supports_azurite_account_path` cubre el prefijo de
+cuenta de Azurite; el E2E de gestión confirma borrado real en el almacenamiento
+emulado y el estado de `photo_cleanup`. Contrato y evidencia:
 [Agents mds/us10_backend.md](<../Agents mds/us10_backend.md>) y
-[resultado.md](../resultado.md). No se modificó el frontend.
+[resultado.md](../resultado.md).
 
 ## US10.8: regresión backend para la interfaz de gestión
 
-No se modificó la lógica backend en US10.8. Se volvió a ejecutar el comando
-completo anterior con Auth y Firestore Emulator del proyecto demo; **283 tests
-pasaron**, incluida la propiedad de anuncios, persistencia, restricciones,
-concurrencia, retirada y recuperación de fotos. Azure Blob se simula; no se
-usaron servicios/credenciales reales. La comprobación de interfaz usa Chromium
-local con Auth/API mockeados, por lo que no representa persistencia visual
-directa en Firestore. La tabla US10.8 por CA está en
+La reproducción inicial falló contra Azurite; después del cambio, el E2E pasa,
+comprueba que el blob retirado no está en Azurite y que un solo registro de
+`photo_cleanup` queda con `processed=true`, `attempts=0`.
+
+El defecto era que `_blob_name_for_url` asumía que la ruta del blob comenzaba
+directamente en `/<container>/`. Azurite incluye el segmento de cuenta
+(`/<account>/<container>/`); la función devolvía `None` y el borrado se omitía
+sin error, tras lo que el llamante marcaba la cola procesada. Ahora se extrae
+el prefijo desde `container.url`, manteniendo el control de host/esquema; el
+test unitario cubre el formato Azurite y el E2E verifica el blob ausente y la
+cola procesada. URLs de Azure Storage usan su endpoint y ruta de contenedor,
+por lo que la corrección es compatible por diseño, pero no se probó Azure real.
+
+El otro defecto era de presentación: el alert 409 estaba dentro de la tarjeta
+que se descarta al refrescar; `BuyerHome` lo representa ahora fuera de ella.
+El test de componente y el E2E comprueban que el mensaje persiste y no se crea
+interés. La trazabilidad US10.8 por CA está en
 [frontend README](<../frontend/README.md>) y [resultado.md](../resultado.md).
 
 ## US11.3–US11.7 · Conversaciones con match

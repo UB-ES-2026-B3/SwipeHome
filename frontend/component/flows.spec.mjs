@@ -10,7 +10,9 @@ import { startChromium, waitFor } from '../e2e/chromium.mjs'
 const mocks = new Map([
   ['../api/properties', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/notifications', fileURLToPath(new URL('./notifications.mock.mjs', import.meta.url))],
+  ['../api/auth', fileURLToPath(new URL('./auth.api.mock.mjs', import.meta.url))],
   ['../hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
+  ['./hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
 ])
 let browser, server, origin
 const success = (data, hold) => ({ status: 200, data, hold })
@@ -62,6 +64,8 @@ function component(name, view, options, assertions) {
     } catch (failure) {
       await browser.capture(name + '-failed')
       throw failure
+    } finally {
+      await tab.close()
     }
   })
 }
@@ -73,7 +77,7 @@ const disabled = (tab, selector) => tab.evaluate((query) => document.querySelect
 const hasButton = (tab, title) => tab.evaluate((label) =>
   [...document.querySelectorAll('button')].some((button) => button.innerText.trim() === label), title)
 
-component('US10.8 recorrido vendedor-comprador persiste, filtra y comunica estados', 'Journey', {
+component('US 10.8 recorrido vendedor-comprador persiste, filtra y comunica estados', 'Journey', {
   path: '/vendedor/inmuebles',
   role: 'SELLER',
   viewport: { width: 390, height: 844, mobile: true },
@@ -225,6 +229,8 @@ component('US10.8 recorrido vendedor-comprador persiste, filtra y comunica estad
   await assertNoOverflow(tab, 390)
   await tab.click('Filtros')
   await tab.text('Preferencias de búsqueda')
+  await waitFor(() => tab.evaluate(() => Boolean(document.querySelector('#pref-city'))),
+    'opciones de ciudad cargadas')
   await tab.evaluate(() => {
     const city = document.querySelector('#pref-city')
     city.value = 'Girona'
@@ -329,7 +335,7 @@ component('US 10.1 error, reintento y lista vacía', 'SellerPropertiesPage', {
   assert.equal(await tab.evaluate(() => document.querySelector('a[href="/publicar"]').textContent), 'Publicar inmueble')
 })
 
-component('US10.8 tarjeta antigua no registra interés tras cierre', 'BuyerHome', {
+component('US 10.8 tarjeta antigua no registra interés tras cierre', 'BuyerHome', {
   replies: {
     exploreProperties: [success(page([home])), success(page([]))],
     decideProperty: [error(409, 'El anuncio ya no está disponible.')],
@@ -338,6 +344,7 @@ component('US10.8 tarjeta antigua no registra interés tras cierre', 'BuyerHome'
   await tab.text(home.title)
   await tab.keyboardClick('Me interesa')
   await tab.text('No hay más viviendas por explorar.')
+  await tab.text('Esta vivienda ya tenía una decisión. Actualizando el explorador…')
   assert.deepEqual(await calls(tab, 'decideProperty'), [['home', 'LIKE']])
   assert.equal(await tab.evaluate(() => document.querySelector('.buyer-swipe-card')), null)
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('¡Match confirmado!')), false)
@@ -753,4 +760,79 @@ component('US 9.8 una propuesta obsoleta queda sin acciones hasta recuperar el e
   await tab.text('Cancelada')
   assert.equal(await hasButton(tab, 'Rechazar'), false)
   assert.deepEqual(await calls(tab, 'resolveProposal'), [['proposal', 'aceptar']])
+})
+
+component('US 1.1 login valida credenciales y navega al panel del rol', 'App', {
+  path: '/login',
+  user: null,
+  replies: {
+    login: [
+      error(401, 'Email o contraseña incorrectos.'),
+      success({ uid: 'seller', name: 'Vendedora QA', role: 'SELLER' }),
+    ],
+    getActiveProperties: [success({ properties: [] })],
+    getNotifications: [success(page([]))],
+  },
+}, async (tab) => {
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('Introduce un email válido.')
+  await tab.text('La contraseña es obligatoria.')
+  assert.equal((await calls(tab, 'login')).length, 0)
+
+  await tab.fill('#email', 'seller@example.com')
+  await tab.fill('#password', 'incorrecta')
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('Email o contraseña incorrectos.')
+
+  await tab.fill('#password', 'correcta')
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('Sin inmuebles publicados')
+  assert.deepEqual(await calls(tab, 'login'), [
+    [{ email: 'seller@example.com', password: 'incorrecta' }],
+    [{ email: 'seller@example.com', password: 'correcta' }],
+  ])
+})
+
+component('US 1.1 registro valida, permite reintentar y respeta el rol', 'App', {
+  path: '/registro/vendedor',
+  user: null,
+  replies: {
+    registerUser: [
+      error(409, 'El email ya está registrado.'),
+      {
+        status: 201,
+        data: { uid: 'new-seller', name: 'Vendedora QA', email: 'seller@example.com', role: 'SELLER' },
+      },
+    ],
+    getActiveProperties: [success({ properties: [] })],
+    getNotifications: [success(page([]))],
+  },
+}, async (tab) => {
+  await tab.click('Crear cuenta', 'form')
+  await tab.text('El nombre es obligatorio.')
+  await tab.text('El email es obligatorio.')
+  assert.equal((await calls(tab, 'registerUser')).length, 0)
+
+  await tab.fill('#name', 'Vendedora QA')
+  await tab.fill('#email', 'seller@example.com')
+  await tab.fill('#password', 'Test password value 123!')
+  await tab.click('Crear cuenta', 'form')
+  await tab.text('El email ya está registrado.')
+
+  await tab.fill('#email', ' Seller@Example.com ')
+  await tab.click('Crear cuenta', 'form')
+  await tab.text('Sin inmuebles publicados')
+  assert.deepEqual(await calls(tab, 'registerUser'), [
+    [{ name: 'Vendedora QA', email: 'seller@example.com', password: 'Test password value 123!', role: 'SELLER' }],
+    [{ name: 'Vendedora QA', email: 'seller@example.com', password: 'Test password value 123!', role: 'SELLER' }],
+  ])
+})
+
+component('US 1.1 acceso privado redirige al panel del rol autenticado', 'App', {
+  path: '/vendedor/inmuebles',
+  role: 'BUYER',
+  replies: { exploreProperties: [success(page([]))] },
+}, async (tab) => {
+  await tab.text('No hay más viviendas por explorar')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Mis inmuebles')), false)
 })

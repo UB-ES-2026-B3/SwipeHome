@@ -315,6 +315,19 @@ class ManagementHttpTests(SimpleTestCase):
             container, "https://untrusted.example/listings/seller/photo.jpg"
         ))
 
+    def test_blob_name_validation_supports_azurite_account_path(self):
+        container = MagicMock(
+            container_name="listings",
+            url="http://127.0.0.1:10000/devstoreaccount1/listings",
+        )
+        self.assertEqual(
+            repo._blob_name_for_url(
+                container,
+                "http://127.0.0.1:10000/devstoreaccount1/listings/seller/photo.jpg",
+            ),
+            "seller/photo.jpg",
+        )
+
 
 @skipUnless(os.environ.get("FIRESTORE_EMULATOR_HOST"), "Requiere emulador local de Firestore")
 class ManagementFirestoreTests(SimpleTestCase):

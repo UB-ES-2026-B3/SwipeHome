@@ -183,6 +183,15 @@ export function BuyerHome() {
             Filtros
           </button>
         </div>
+        {decisionError && (
+          <div className="property-explorer__message property-explorer__message--error" role="alert">
+            <p>{decisionError}</p>
+            {retryDecision && (
+              <button type="button" className="btn btn--ghost" onClick={() => handleDecision(retryDecision)}
+                disabled={decisionBusy}>Reintentar</button>
+            )}
+          </div>
+        )}
         {status === 'loading' && <p className="property-explorer__message">Cargando viviendas…</p>}
         {status === 'error' && (
           <div className="property-explorer__message property-explorer__message--error" role="alert">
@@ -218,15 +227,6 @@ export function BuyerHome() {
                 </span>
               )}
               <div className="property-card__body">
-                {decisionError && (
-                  <div className="property-card__error" role="alert">
-                    <p>{decisionError}</p>
-                    {retryDecision && (
-                      <button type="button" className="btn btn--ghost" onClick={() => handleDecision(retryDecision)}
-                        disabled={decisionBusy}>Reintentar</button>
-                    )}
-                  </div>
-                )}
                 <h2>{property.title}</h2>
                 <div className="property-card__actions">
                   <button type="button" className="swipe-btn swipe-btn--pass" onClick={() => handleDecision('PASS')}
