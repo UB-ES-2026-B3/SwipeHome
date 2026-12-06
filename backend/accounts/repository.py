@@ -25,6 +25,8 @@ Colección `listings`, con id generado por Firestore:
 import hashlib
 import json
 import logging
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from azure.storage.blob import ContentSettings
@@ -33,6 +35,7 @@ from firebase_admin import auth, firestore
 from .azure_storage import get_container_client
 from .fields import normalize_account_email
 from .firebase import get_app
+from .pagination import timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +100,11 @@ def create_listing(uid, *, values, photos) -> dict:
         "seller_uid": uid,
         "photos": [],
         "published": True,
+        "availability": "ACTIVE",
+        "closure_reason": None,
+        "version": 1,
         "created_at": firestore.SERVER_TIMESTAMP,
+        "updated_at": firestore.SERVER_TIMESTAMP,
     }
     for photo in photos:
         # El contenedor ya separa las fotos de anuncios: sin prefijo adicional.
@@ -134,6 +141,8 @@ def create_listing(uid, *, values, photos) -> dict:
                 reference.id,
                 type(probe_error).__name__,
             )
+            for blob in uploaded:
+                _queue_photo_cleanup(getattr(blob, "url", None))
             raise
         if snapshot.exists:
             logger.warning(
@@ -173,6 +182,7 @@ def get_active_listings():
             "published": True,
             "availability": listing_availability(data),
             "closure_reason": data.get("closure_reason"),
+            "version": int(data.get("version", 1)),
         })
     return records
 
@@ -202,6 +212,7 @@ def get_seller_listings(uid):
             "published": True,
             "availability": listing_availability(data),
             "closure_reason": data.get("closure_reason"),
+            "version": int(data.get("version", 1)),
         })
     return records
 
@@ -240,8 +251,14 @@ def save_property_decision(uid, property_id, decision):
     }
 
 
-def _cleanup_uploaded(uploaded):
+def _cleanup_uploaded(uploaded, protected_urls=None):
+    protected_urls = set(protected_urls or ())
     for blob in uploaded:
+        if getattr(blob, "url", None) in protected_urls:
+            logger.warning(
+                "Se conserva una fotografía potencialmente referenciada tras un fallo de persistencia."
+            )
+            continue
         try:
             blob.delete_blob()
         except Exception as cleanup_error:
@@ -249,6 +266,136 @@ def _cleanup_uploaded(uploaded):
                 "No se pudo limpiar una fotografía de la publicación (%s).",
                 type(cleanup_error).__name__,
             )
+            _queue_photo_cleanup(getattr(blob, "url", None))
+
+
+def _cleanup_removed_blob(photo_url):
+    try:
+        _delete_photo_blob(photo_url)
+        _mark_photo_cleanup_processed(photo_url)
+    except Exception as cleanup_error:
+        logger.warning(
+            "No se pudo limpiar una fotografía retirada de la publicación %s (%s).",
+            photo_url,
+            type(cleanup_error).__name__,
+        )
+        _queue_photo_cleanup(photo_url)
+
+
+def _queue_photo_cleanup(photo_url):
+    if not photo_url:
+        return
+    try:
+        client = _selection_client()
+        _photo_cleanup_ref(client, photo_url).set({
+            "photo_url": photo_url,
+            "processed": False,
+            "attempts": 0,
+            "created_at": firestore.SERVER_TIMESTAMP,
+            "updated_at": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+    except Exception as queue_error:
+        logger.error(
+            "No se pudo registrar la fotografía huérfana para recuperación (%s).",
+            type(queue_error).__name__,
+        )
+
+
+def _photo_cleanup_ref(client, photo_url):
+    key = decision_key(photo_url, "photo-cleanup")
+    return client.collection(PHOTO_CLEANUP_COLLECTION).document(key)
+
+
+def _stage_photo_cleanup(transaction, client, photo_url):
+    transaction.set(_photo_cleanup_ref(client, photo_url), {
+        "photo_url": photo_url,
+        "processed": False,
+        "attempts": 0,
+        "created_at": firestore.SERVER_TIMESTAMP,
+        "updated_at": firestore.SERVER_TIMESTAMP,
+    }, merge=True)
+
+
+def _mark_photo_cleanup_processed(photo_url):
+    if not photo_url:
+        return
+    try:
+        _photo_cleanup_ref(_selection_client(), photo_url).set({
+            "photo_url": photo_url,
+            "processed": True,
+            "updated_at": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+    except Exception as cleanup_error:
+        logger.warning(
+            "No se pudo confirmar la limpieza de una fotografía retirada (%s).",
+            type(cleanup_error).__name__,
+        )
+
+
+def process_photo_cleanup(*, limit=100):
+    """Reintenta limpiezas pendientes sin borrar fotos aún referenciadas."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    client = _selection_client()
+    processed = 0
+    query = client.collection(PHOTO_CLEANUP_COLLECTION).where(
+        filter=FieldFilter("processed", "==", False)
+    ).limit(limit)
+    for snapshot in query.stream():
+        data = snapshot.to_dict() or {}
+        photo_url = data.get("photo_url")
+        try:
+            references = list(_listings().where(
+                filter=FieldFilter("photos", "array_contains", photo_url)
+            ).limit(1).stream()) if photo_url else []
+            if not references:
+                _delete_photo_blob(photo_url)
+            snapshot.reference.update({
+                "processed": True,
+                "attempts": int(data.get("attempts", 0)) + 1,
+                "updated_at": firestore.SERVER_TIMESTAMP,
+            })
+            processed += 1
+        except Exception as cleanup_error:
+            snapshot.reference.update({
+                "attempts": int(data.get("attempts", 0)) + 1,
+                "last_error": type(cleanup_error).__name__,
+                "updated_at": firestore.SERVER_TIMESTAMP,
+            })
+            logger.warning(
+                "No se pudo completar una limpieza pendiente (%s).",
+                type(cleanup_error).__name__,
+            )
+    return processed
+
+
+def _delete_photo_blob(photo_url):
+    if not photo_url:
+        return
+    container = get_container_client()
+    blob_name = _blob_name_for_url(container, photo_url)
+    if not blob_name:
+        return
+    blob = container.get_blob_client(blob_name)
+    if blob.exists():
+        blob.delete_blob()
+
+
+def _blob_name_for_url(container, photo_url):
+    if not isinstance(photo_url, str):
+        return None
+    parsed = urlsplit(photo_url)
+    container_url = getattr(container, "url", None)
+    if not isinstance(container_url, str) or not container_url:
+        return None
+    configured = urlsplit(container_url)
+    expected_path = f"{configured.path.rstrip('/')}/"
+    if parsed.scheme != configured.scheme or parsed.netloc != configured.netloc:
+        return None
+    if not parsed.path.startswith(expected_path):
+        return None
+    blob_name = parsed.path[len(expected_path):]
+    return blob_name or None
 
 
 def update_user_profile(uid, values):
@@ -326,6 +473,8 @@ def get_notifications(uid, *, limit, position=None):
             related = {field: data[field] for field in fields}
         if "listing_id" in data and "match_id" not in data:
             related = {"listing_id": data["listing_id"], "listing_title": data.get("listing_title", "")}
+        if data["type"] == "MESSAGE" and isinstance(data.get("conversation_id"), str):
+            related["conversation_id"] = data["conversation_id"]
         records.append({
             **related,
             "id": snapshot.id, "type": data["type"],
@@ -347,6 +496,14 @@ class MatchNotFound(Exception):
 
 
 class DecisionConflict(Exception):
+    pass
+
+
+class VersionConflict(DecisionConflict):
+    pass
+
+
+class InvalidPhotos(ValueError):
     pass
 
 
@@ -789,7 +946,7 @@ def get_confirmed_matches(uid, role, *, limit, position=None, listing_id=None):
             "created_at": data.get("created_at"),
             "confirmed_at": data["confirmed_at"],
             "availability": listing_availability(seller_listings[data["listing_id"]]) if seller_listings is not None else None,
-            "closure_reason": seller_listings[data["listing_id"]].get("closure_reason") if seller_listings is not None else None,
+            "closure_reason": listing_closure_reason(seller_listings[data["listing_id"]]) if seller_listings is not None else None,
             "buyer_uid": data["buyer_uid"],
             "buyer_name": data.get("buyer_name", ""),
             "seller_uid": data.get("seller_uid", ""),
@@ -846,6 +1003,7 @@ PROPOSAL_REQUESTS_COLLECTION = "selection_requests"
 SELECTION_EVENTS_COLLECTION = "selection_notification_events"
 INLINE_CLOSURE_NOTICE_LIMIT = 100
 CLOSURE_EVENT_BATCH_SIZE = 100
+PHOTO_CLEANUP_COLLECTION = "photo_cleanup"
 
 
 class ProposalNotFound(Exception):
@@ -854,6 +1012,15 @@ class ProposalNotFound(Exception):
 
 def listing_availability(data):
     return data.get("availability", "ACTIVE" if data.get("published") else "PAUSED")
+
+
+def listing_closure_reason(data):
+    if listing_availability(data) != "CLOSED":
+        return None
+    raw = data.get("closure_reason")
+    if raw in ("RENTED", "Alquiler acordado"):
+        return "RENTED"
+    return raw or "WITHDRAWN"
 
 
 def _selection_client():
@@ -884,7 +1051,7 @@ def _proposal_access(transaction, client, proposal_id, uid, role):
     return ref, data, listing_ref, listing
 
 
-def _proposal_notice(transaction, client, event, kind, recipient, listing_id, title):
+def _proposal_notice(transaction, client, event, kind, recipient, listing_id, title, message=None):
     # No buyer, match ni propuesta en avisos de cierre a otros candidatos.
     key = decision_key(recipient, event + ":" + kind)
     messages = {
@@ -892,10 +1059,10 @@ def _proposal_notice(transaction, client, event, kind, recipient, listing_id, ti
         "ACCEPTED": "El comprador ha aceptado tu propuesta de selección.",
         "REJECTED": "El comprador ha rechazado tu propuesta de selección.",
         "CANCELLED": "El propietario ha cancelado tu propuesta de selección.",
-        "LISTING_CLOSED": "La vivienda ya no está disponible: Alquiler acordado.",
+        "LISTING_CLOSED": message or "La vivienda ya no está disponible: Alquiler acordado.",
     }
     transaction.create(client.collection(NOTIFICATIONS_COLLECTION).document("selection-" + key), {
-        "recipient_uid": recipient, "type": kind, "message": messages[kind],
+        "recipient_uid": recipient, "type": kind, "message": message or messages.get(kind, ""),
         "listing_id": listing_id, "listing_title": title,
         "created_at": firestore.SERVER_TIMESTAMP,
     })
@@ -993,7 +1160,13 @@ def resolve_proposal(uid, role, proposal_id, status):
         updates = {"pending_proposal_id": None}
         if status == "ACCEPTED":
             updates.update(accepted_proposal_id=proposal_id, selected_buyer_uid=data["buyer_uid"], selected_match_id=data["match_id"])
-            tx.update(listing_ref, {"availability": "CLOSED", "closure_reason": "Alquiler acordado", "closed_at": firestore.SERVER_TIMESTAMP})
+            tx.update(listing_ref, {
+                "availability": "CLOSED",
+                "closure_reason": "RENTED",
+                "closed_at": firestore.SERVER_TIMESTAMP,
+                "version": int(listing.get("version", 1)) + 1,
+                "updated_at": firestore.SERVER_TIMESTAMP,
+            })
         tx.set(control_ref, updates, merge=True)
         recipient = data["buyer_uid"] if status == "CANCELLED" else data["seller_uid"]
         _proposal_notice(tx, client, proposal_id, status, recipient, data["listing_id"], listing["title"])
@@ -1039,33 +1212,52 @@ def get_proposals(uid, role, *, limit, position=None):
     return records
 
 
-def update_listing(seller_uid, listing_id, changes):
+def update_listing(seller_uid, listing_id, changes, expected_version=None):
     client = _selection_client()
     def write(tx):
         ref, listing = _owned_listing(tx, client, listing_id, seller_uid)
         control = _selection_ref(client, listing_id).get(transaction=tx).to_dict() or {}
         if control.get("pending_proposal_id") or control.get("accepted_proposal_id") or listing_availability(listing) == "CLOSED":
             raise DecisionConflict()
-        tx.update(ref, changes)
+        current_version = int(listing.get("version", 1))
+        if expected_version is not None and expected_version != current_version:
+            target = changes.get("availability")
+            if (
+                target == listing_availability(listing)
+                and expected_version == current_version - 1
+            ):
+                return
+            raise VersionConflict()
+        if "availability" in changes and changes["availability"] == listing_availability(listing):
+            return
+        update_data = {
+            **changes,
+            "version": current_version + 1,
+            "updated_at": firestore.SERVER_TIMESTAMP,
+        }
+        tx.update(ref, update_data)
     _run_selection_transaction(client, write)
     return get_listing(listing_id)
 
 
 
-def _closure_notices(transaction, client, listing_id, title, recipients):
+def _closure_notices(transaction, client, listing_id, title, recipients, closure_reason=None):
     recipients = sorted(recipients)
+    event_suffix = ":withdrawn" if closure_reason == "WITHDRAWN" else ""
+    msg = "La vivienda ya no está disponible: Retirada por el propietario." if closure_reason == "WITHDRAWN" else "La vivienda ya no está disponible: Alquiler acordado."
     if len(recipients) <= INLINE_CLOSURE_NOTICE_LIMIT:
         for recipient in recipients:
-            _proposal_notice(transaction, client, listing_id, "LISTING_CLOSED", recipient, listing_id, title)
+            _proposal_notice(transaction, client, listing_id + event_suffix, "LISTING_CLOSED", recipient, listing_id, title, msg)
         return
     # Congela los destinatarios elegibles al cierre en documentos acotados.
     # Ni el evento ni su ID incluyen el comprador elegido.
     for offset in range(0, len(recipients), CLOSURE_EVENT_BATCH_SIZE):
-        key = decision_key(listing_id, "closure-batch-" + str(offset))
+        key = decision_key(listing_id, "closure-batch-" + ("withdrawn-" if closure_reason == "WITHDRAWN" else "") + str(offset))
         transaction.create(client.collection(SELECTION_EVENTS_COLLECTION).document(key), {
             "listing_id": listing_id, "listing_title": title,
             "recipients": recipients[offset:offset + CLOSURE_EVENT_BATCH_SIZE],
             "processed": False, "created_at": firestore.SERVER_TIMESTAMP,
+            "closure_reason": closure_reason,
         })
 
 
@@ -1083,10 +1275,519 @@ def process_selection_notifications(*, limit=100, listing_id=None):
             if not current.exists or current.to_dict().get("processed"):
                 return False
             event = current.to_dict()
+            closure_reason = event.get("closure_reason")
+            event_suffix = ":withdrawn" if closure_reason == "WITHDRAWN" else ""
+            msg = "La vivienda ya no está disponible: Retirada por el propietario." if closure_reason == "WITHDRAWN" else "La vivienda ya no está disponible: Alquiler acordado."
             for recipient in event["recipients"]:
-                _proposal_notice(tx, client, event["listing_id"], "LISTING_CLOSED", recipient,
-                                 event["listing_id"], event["listing_title"])
+                _proposal_notice(tx, client, event["listing_id"] + event_suffix, "LISTING_CLOSED", recipient,
+                                 event["listing_id"], event["listing_title"], message=msg)
             tx.update(snapshot.reference, {"processed": True, "processed_at": firestore.SERVER_TIMESTAMP})
             return True
         processed += int(_run_selection_transaction(client, deliver))
     return processed
+
+
+def serialize_management_listing(listing_id, data, has_pending_proposal=False):
+    from decimal import Decimal
+    from properties.serialization import TEXT_FIELDS
+    from .pagination import timestamp
+    availability = listing_availability(data)
+    closure_reason = listing_closure_reason(data)
+
+    can_edit = availability in ("ACTIVE", "PAUSED") and not has_pending_proposal
+    can_pause = availability == "ACTIVE" and not has_pending_proposal
+    can_reactivate = availability == "PAUSED" and not has_pending_proposal
+    can_withdraw = availability in ("ACTIVE", "PAUSED") and not has_pending_proposal
+
+    actions = []
+    if can_edit:
+        actions.append("edit")
+    if can_pause:
+        actions.append("pause")
+    if can_reactivate:
+        actions.append("reactivate")
+    if can_withdraw:
+        actions.append("withdraw")
+
+    price_str = str((Decimal(data["price_cents"]) / 100).quantize(Decimal("0.00"))) if "price_cents" in data else "0.00"
+    surface_str = str((Decimal(data["surface_hundredths"]) / 100).quantize(Decimal("0.00"))) if "surface_hundredths" in data else "0.00"
+
+    return {
+        "id": listing_id,
+        **{f: data.get(f, "") for f in TEXT_FIELDS},
+        "price": price_str,
+        "surface": surface_str,
+        "price_val": data.get("price_cents", 0) / 100,
+        "surface_val": data.get("surface_hundredths", 0) / 100,
+        "bedrooms": data.get("bedrooms", 0),
+        "bathrooms": data.get("bathrooms", 0),
+        "people": data.get("people", 0),
+        "shared_accommodation": bool(data.get("shared_accommodation", False)),
+        "photos": list(data.get("photos", [])),
+        "published": bool(data.get("published", True)),
+        "availability": availability,
+        "estado": availability,
+        "closure_reason": closure_reason,
+        "motivo_cierre": closure_reason,
+        "version": int(data.get("version", 1)),
+        "has_pending_proposal": has_pending_proposal,
+        "can_edit": can_edit,
+        "can_pause": can_pause,
+        "can_reactivate": can_reactivate,
+        "can_withdraw": can_withdraw,
+        "actions": actions,
+        "available_actions": actions,
+        "created_at": timestamp(data["created_at"]) if data.get("created_at") else None,
+        "updated_at": timestamp(data["updated_at"]) if data.get("updated_at") else (timestamp(data["created_at"]) if data.get("created_at") else None),
+    }
+
+
+def get_seller_management_listings(uid):
+    client = firestore.client(app=get_app())
+    snapshots = list(_listings().stream())
+    owned = []
+    for snap in snapshots:
+        d = snap.to_dict()
+        if d.get("seller_uid") == uid and (
+            d.get("published") is True or listing_availability(d) in ("PAUSED", "CLOSED")
+        ):
+            owned.append((snap.id, d))
+    if not owned:
+        return []
+    control_refs = [_selection_ref(client, lid) for lid, _ in owned]
+    controls = {snap.id: snap.to_dict() for snap in client.get_all(control_refs) if snap.exists}
+    results = []
+    for lid, data in owned:
+        ctrl = controls.get(lid, {})
+        has_pending = bool(ctrl.get("pending_proposal_id"))
+        results.append(serialize_management_listing(lid, data, has_pending_proposal=has_pending))
+    return results
+
+
+def get_listing_for_management(seller_uid, listing_id):
+    client = firestore.client(app=get_app())
+    snap = client.collection(LISTINGS_COLLECTION).document(listing_id).get()
+    if not snap.exists or snap.to_dict().get("seller_uid") != seller_uid:
+        raise ProposalNotFound()
+    data = snap.to_dict()
+    ctrl = _selection_ref(client, listing_id).get().to_dict() or {}
+    has_pending = bool(ctrl.get("pending_proposal_id"))
+    return serialize_management_listing(listing_id, data, has_pending_proposal=has_pending)
+
+
+def pause_listing(seller_uid, listing_id, expected_version=None):
+    client = _selection_client()
+    def write(tx):
+        ref, listing = _owned_listing(tx, client, listing_id, seller_uid)
+        control = _selection_ref(client, listing_id).get(transaction=tx).to_dict() or {}
+        current_availability = listing_availability(listing)
+        current_version = int(listing.get("version", 1))
+        if current_availability == "CLOSED":
+            raise DecisionConflict()
+        if control.get("pending_proposal_id"):
+            raise DecisionConflict()
+        if expected_version is not None and expected_version != current_version:
+            if current_availability == "PAUSED" and expected_version == current_version - 1:
+                return {"id": listing_id, "availability": "PAUSED", "version": current_version}
+            raise VersionConflict()
+        if current_availability == "PAUSED":
+            if expected_version is not None:
+                raise DecisionConflict()
+            return {"id": listing_id, "availability": "PAUSED", "version": current_version}
+        new_version = current_version + 1
+        tx.update(ref, {
+            "availability": "PAUSED",
+            "version": new_version,
+            "updated_at": firestore.SERVER_TIMESTAMP,
+        })
+        return {"id": listing_id, "availability": "PAUSED", "version": new_version}
+    return _run_selection_transaction(client, write)
+
+
+def reactivate_listing(seller_uid, listing_id, expected_version=None):
+    client = _selection_client()
+    def write(tx):
+        ref, listing = _owned_listing(tx, client, listing_id, seller_uid)
+        control = _selection_ref(client, listing_id).get(transaction=tx).to_dict() or {}
+        current_availability = listing_availability(listing)
+        current_version = int(listing.get("version", 1))
+        if current_availability == "CLOSED":
+            raise DecisionConflict()
+        if control.get("pending_proposal_id"):
+            raise DecisionConflict()
+        if expected_version is not None and expected_version != current_version:
+            if current_availability == "ACTIVE" and expected_version == current_version - 1:
+                return {"id": listing_id, "availability": "ACTIVE", "version": current_version}
+            raise VersionConflict()
+        if current_availability == "ACTIVE":
+            if expected_version is not None:
+                raise DecisionConflict()
+            return {"id": listing_id, "availability": "ACTIVE", "version": current_version}
+        new_version = current_version + 1
+        tx.update(ref, {
+            "availability": "ACTIVE",
+            "version": new_version,
+            "updated_at": firestore.SERVER_TIMESTAMP,
+        })
+        return {"id": listing_id, "availability": "ACTIVE", "version": new_version}
+    return _run_selection_transaction(client, write)
+
+
+def withdraw_listing(seller_uid, listing_id, expected_version=None):
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    client = _selection_client()
+    def write(tx):
+        ref, listing = _owned_listing(tx, client, listing_id, seller_uid)
+        control = _selection_ref(client, listing_id).get(transaction=tx).to_dict() or {}
+        current_availability = listing_availability(listing)
+        current_version = int(listing.get("version", 1))
+        current_closure = listing.get("closure_reason")
+        if current_availability == "CLOSED":
+            if current_closure == "WITHDRAWN":
+                if expected_version is not None:
+                    if expected_version == current_version - 1:
+                        return {"id": listing_id, "availability": "CLOSED", "closure_reason": "WITHDRAWN", "version": current_version}
+                    if expected_version == current_version:
+                        raise DecisionConflict()
+                    raise VersionConflict()
+                return {"id": listing_id, "availability": "CLOSED", "closure_reason": "WITHDRAWN", "version": current_version}
+            raise DecisionConflict()
+        if control.get("pending_proposal_id"):
+            raise DecisionConflict()
+        if expected_version is not None and expected_version != current_version:
+            raise VersionConflict()
+        query = client.collection(MATCHES_COLLECTION).where(filter=FieldFilter("listing_id", "==", listing_id))
+        recipients = {m["buyer_uid"] for snap in query.stream(transaction=tx)
+                      if (m := snap.to_dict()).get("status", "PENDING") in {"PENDING", "CONFIRMED"}}
+        new_version = current_version + 1
+        tx.update(ref, {
+            "availability": "CLOSED",
+            "closure_reason": "WITHDRAWN",
+            "closed_at": firestore.SERVER_TIMESTAMP,
+            "version": new_version,
+            "updated_at": firestore.SERVER_TIMESTAMP,
+        })
+        _closure_notices(tx, client, listing_id, listing.get("title", ""), recipients, closure_reason="WITHDRAWN")
+        return {"id": listing_id, "availability": "CLOSED", "closure_reason": "WITHDRAWN", "version": new_version}
+
+    result = _run_selection_transaction(client, write)
+    try:
+        process_selection_notifications(limit=10, listing_id=listing_id)
+    except Exception as error:
+        logger.error("Pendientes avisos duraderos de retirada (%s).", type(error).__name__)
+    return result
+
+
+def update_listing_full(
+    seller_uid,
+    listing_id,
+    values,
+    new_photos=None,
+    retained_photos=None,
+    expected_version=None,
+    provided_fields=None,
+    photo_order=None,
+):
+    uploaded_blobs = []
+    new_photo_urls = []
+    if new_photos:
+        container = get_container_client()
+        try:
+            for photo in new_photos:
+                name = f"{seller_uid}/{uuid4().hex}"
+                blob = container.get_blob_client(name)
+                uploaded_blobs.append(blob)
+                photo.seek(0)
+                blob.upload_blob(
+                    photo,
+                    length=photo.size,
+                    overwrite=True,
+                    content_settings=ContentSettings(content_type=photo.content_type),
+                )
+                new_photo_urls.append(blob.url)
+        except Exception:
+            _cleanup_uploaded(uploaded_blobs)
+            raise
+
+    client = _selection_client()
+    removed_photos = []
+
+    def write(tx):
+        nonlocal removed_photos
+        ref, listing = _owned_listing(tx, client, listing_id, seller_uid)
+        control = _selection_ref(client, listing_id).get(transaction=tx).to_dict() or {}
+        if control.get("pending_proposal_id") or control.get("accepted_proposal_id") or listing_availability(listing) == "CLOSED":
+            raise DecisionConflict()
+        current_version = int(listing.get("version", 1))
+        if expected_version is not None and expected_version != current_version:
+            raise VersionConflict()
+
+        current_photos = list(listing.get("photos", []))
+        if any(not isinstance(photo, str) or not photo.strip() for photo in current_photos):
+            raise InvalidPhotos("El anuncio contiene una referencia de fotografía inválida.")
+        if retained_photos is not None:
+            for p in retained_photos:
+                if not isinstance(p, str) or not p.strip():
+                    raise InvalidPhotos("La fotografía conservada no es válida.")
+                if p not in current_photos:
+                    raise InvalidPhotos("La fotografía conservada no pertenece al anuncio.")
+            final_photos = list(retained_photos) + new_photo_urls
+        elif new_photo_urls:
+            final_photos = current_photos + new_photo_urls
+        else:
+            final_photos = current_photos
+
+        if photo_order is not None:
+            groups = {"existing": retained_photos, "new": new_photo_urls}
+            final_photos = [groups[item["type"]][item["index"]] for item in photo_order]
+
+        if not final_photos:
+            raise InvalidPhotos("El anuncio debe conservar al menos una fotografía válida.")
+        if len(final_photos) > 10:
+            raise InvalidPhotos("Se permiten como máximo 10 fotografías.")
+
+        removed_photos = [p for p in current_photos if p not in final_photos]
+        new_version = current_version + 1
+        field_names = set(provided_fields) if provided_fields is not None else set(values)
+        field_names = {
+            {"price": "price_cents", "surface": "surface_hundredths"}.get(field, field)
+            for field in field_names
+        }
+        update_data = {
+            **{field: values[field] for field in field_names},
+            "photos": final_photos,
+            "version": new_version,
+            "updated_at": datetime.now(timezone.utc),
+        }
+        tx.update(ref, update_data)
+        for photo_url in set(removed_photos):
+            _stage_photo_cleanup(tx, client, photo_url)
+        return {**listing, **update_data}
+
+    try:
+        updated_listing = _run_selection_transaction(client, write)
+    except Exception:
+        try:
+            persisted = get_listing(listing_id)
+        except Exception as probe_error:
+            logger.error(
+                "No se pudo confirmar la edición de %s (%s); "
+                "se conservan sus fotografías para recuperación.",
+                listing_id,
+                type(probe_error).__name__,
+            )
+            for blob in uploaded_blobs:
+                _queue_photo_cleanup(getattr(blob, "url", None))
+            raise
+        protected = set(persisted.get("photos", [])) if persisted else set()
+        _cleanup_uploaded(uploaded_blobs, protected_urls=protected)
+        raise
+
+    for p in removed_photos:
+        _cleanup_removed_blob(p)
+
+    return updated_listing
+
+
+CONVERSATIONS_COLLECTION = "conversations"
+CONVERSATION_MESSAGES_SUBCOLLECTION = "messages"
+
+
+def _conversation_match(tx, client, user, match_id, *, opening=False):
+    match = client.collection(MATCHES_COLLECTION).document(match_id).get(transaction=tx).to_dict()
+    if not match:
+        raise MatchNotFound()
+    if user.role == "BUYER" and match.get("buyer_uid") != user.uid:
+        raise MatchNotFound()
+    listing = client.collection(LISTINGS_COLLECTION).document(match["listing_id"]).get(transaction=tx).to_dict()
+    if user.role == "SELLER" and (
+        not listing or listing.get("seller_uid") != user.uid or match.get("seller_uid", user.uid) != user.uid
+    ):
+        raise MatchNotFound()
+    if match.get("status") != "CONFIRMED":
+        if opening:
+            raise DecisionConflict()
+        raise MatchNotFound()
+    if not listing or listing.get("seller_uid") != match.get("seller_uid"):
+        raise MatchNotFound()
+    if not match.get("buyer_uid") or not match.get("seller_uid") or match["buyer_uid"] == match["seller_uid"]:
+        raise MatchNotFound()
+    return match, listing
+
+
+def _conversation_access(tx, client, user, ref, snapshot=None):
+    if snapshot is None:
+        snapshot = ref.get(transaction=tx)
+    data = snapshot.to_dict()
+    if data is None:
+        raise MatchNotFound()
+    match, listing = _conversation_match(tx, client, user, ref.id)
+    fields = ("listing_id", "buyer_uid", "seller_uid")
+    if data["match_id"] != ref.id or any(data[field] != match[field] for field in fields):
+        raise MatchNotFound()
+    return data, listing
+
+
+def _conversation_header(user, identifier, data, listing):
+    other_role = "SELLER" if user.role == "BUYER" else "BUYER"
+    other_uid = data["seller_uid"] if other_role == "SELLER" else data["buyer_uid"]
+    profile = get_user_profile(other_uid)
+    last = data["last_message"]
+    summary = None if last is None else {
+        "id": last["id"],
+        "sender_id": last["sender_id"],
+        "content": last["content"],
+        "created_at": timestamp(last["created_at"]),
+    }
+    return {
+        "id": identifier,
+        "match_id": data["match_id"],
+        "other_user": {"id": other_uid, "name": profile["name"] if profile else "", "role": other_role},
+        "inmueble": {
+            "id": data["listing_id"], "title": listing["title"], "status": listing_availability(listing),
+        },
+        "last_message": summary,
+        "created_at": timestamp(data["created_at"]),
+        "updated_at": timestamp(data["updated_at"]),
+    }
+
+
+def open_conversation(user, match_id):
+    client = _selection_client()
+    ref = client.collection(CONVERSATIONS_COLLECTION).document(match_id)
+
+    def write(tx):
+        match, _ = _conversation_match(tx, client, user, match_id, opening=True)
+        if ref.get(transaction=tx).exists:
+            return False
+        tx.create(ref, {
+            "match_id": match_id,
+            "listing_id": match["listing_id"],
+            "buyer_uid": match["buyer_uid"],
+            "seller_uid": match["seller_uid"],
+            "sequence": 0,
+            "last_message": None,
+            "created_at": firestore.SERVER_TIMESTAMP,
+            "updated_at": firestore.SERVER_TIMESTAMP,
+        })
+        return True
+
+    created = _run_selection_transaction(client, write)
+    return get_conversation(user, match_id), created
+
+
+def get_conversation(user, identifier):
+    client = _selection_client()
+    ref = client.collection(CONVERSATIONS_COLLECTION).document(identifier)
+    data, listing = _run_selection_transaction(client, lambda tx: _conversation_access(tx, client, user, ref))
+    return _conversation_header(user, identifier, data, listing)
+
+
+def get_conversations(user, *, limit, position):
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    client = _selection_client()
+    collection = client.collection(CONVERSATIONS_COLLECTION)
+    participant = "buyer_uid" if user.role == "BUYER" else "seller_uid"
+    query = (
+        collection.where(filter=FieldFilter(participant, "==", user.uid))
+        .order_by("updated_at", direction=firestore.Query.DESCENDING)
+        .order_by("__name__", direction=firestore.Query.DESCENDING)
+    )
+    if position is not None:
+        updated_at, identifier = position
+        query = query.start_after({"updated_at": updated_at, "__name__": collection.document(identifier)})
+
+    def read(tx):
+        records = []
+        batch_query = query
+        while len(records) < limit:
+            batch = batch_query.limit(limit - len(records)).get(transaction=tx)
+            for snapshot in batch:
+                try:
+                    data, listing = _conversation_access(tx, client, user, snapshot.reference, snapshot)
+                except MatchNotFound:
+                    continue
+                records.append((snapshot.id, data, listing))
+            if len(records) == limit or not batch:
+                break
+            batch_query = query.start_after(batch[-1])
+        return records
+
+    records = _run_selection_transaction(client, read)
+    return [_conversation_header(user, identifier, data, listing) for identifier, data, listing in records]
+
+
+def _message_response(snapshot, identifier):
+    data = snapshot.to_dict()
+    return {
+        "id": snapshot.id,
+        "conversation_id": identifier,
+        "sequence": data["sequence"],
+        "sender": data["sender"],
+        "content": data["content"],
+        "created_at": timestamp(data["created_at"]),
+    }
+
+
+def get_conversation_messages(user, identifier, *, limit, before, after):
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    client = _selection_client()
+    ref = client.collection(CONVERSATIONS_COLLECTION).document(identifier)
+    messages = ref.collection(CONVERSATION_MESSAGES_SUBCOLLECTION)
+    if after is not None:
+        query = messages.where(filter=FieldFilter("sequence", ">", after)).order_by("sequence")
+    else:
+        query = messages.order_by("sequence", direction=firestore.Query.DESCENDING)
+        if before is not None:
+            query = query.where(filter=FieldFilter("sequence", "<", before))
+
+    def read(tx):
+        _conversation_access(tx, client, user, ref)
+        return query.limit(limit).get(transaction=tx)
+
+    return [_message_response(doc, identifier) for doc in _run_selection_transaction(client, read)]
+
+
+def send_conversation_message(user, identifier, key, content):
+    client = _selection_client()
+    ref = client.collection(CONVERSATIONS_COLLECTION).document(identifier)
+    message_id = decision_key(identifier, decision_key(user.uid, key))
+    message_ref = ref.collection(CONVERSATION_MESSAGES_SUBCOLLECTION).document(message_id)
+    notice_id = "message-" + message_id
+    notice_ref = client.collection(NOTIFICATIONS_COLLECTION).document(notice_id)
+
+    def write(tx):
+        data, _ = _conversation_access(tx, client, user, ref)
+        previous = message_ref.get(transaction=tx).to_dict()
+        if previous is not None:
+            if previous["content"] != content:
+                raise DecisionConflict()
+            return False
+
+        sequence = data["sequence"] + 1
+        now = firestore.SERVER_TIMESTAMP
+        recipient = data["seller_uid"] if user.role == "BUYER" else data["buyer_uid"]
+        tx.create(message_ref, {
+            "sequence": sequence,
+            "sender": {"id": user.uid, "name": user.name, "role": user.role},
+            "content": content,
+            "created_at": now,
+        })
+        tx.update(ref, {
+            "sequence": sequence,
+            "last_message": {"id": message_id, "sender_id": user.uid, "content": content, "created_at": now},
+            "updated_at": now,
+        })
+        tx.create(notice_ref, {
+            "recipient_uid": recipient,
+            "type": "MESSAGE",
+            "message": "Has recibido un nuevo mensaje.",
+            "conversation_id": identifier,
+            "created_at": now,
+        })
+        return True
+
+    created = _run_selection_transaction(client, write)
+    return _message_response(message_ref.get(), identifier), created

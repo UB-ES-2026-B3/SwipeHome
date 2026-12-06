@@ -9,6 +9,7 @@ const buyerLinks = [
 ]
 
 const sellerLinks = [
+  { to: '/vendedor/inmuebles', label: 'Mis inmuebles' },
   { to: '/notificaciones', label: 'Notificaciones' },
   { to: '/mi-perfil', label: 'Mi perfil' },
 ]

@@ -24,9 +24,41 @@ function harness({ user, response = { ok: true, status: 201, data: { id: 'listin
       return { ok: response.ok, status: response.status, json: async () => response.data }
     },
   })
-  vm.runInContext(source + '\nthis.api = { publishProperty, exploreProperties, decideProperty, getConfirmedMatches, getPendingCandidates, decideCandidate, getProposals, getProposal, createProposal, resolveProposal, getSearchPreferences, saveSearchPreferences, resetSearchPreferences, getFilterOptions };', context)
+  vm.runInContext(source + '\nthis.api = { publishProperty, getMyProperties, getPropertyForEditing, savePropertyEdit, changePropertyAvailability, exploreProperties, decideProperty, getConfirmedMatches, getPendingCandidates, decideCandidate, getProposals, getProposal, createProposal, resolveProposal, getSearchPreferences, saveSearchPreferences, resetSearchPreferences, getFilterOptions };', context)
   return { api: context.api, calls, auth }
 }
+
+test('edits data and preserves mixed photo order in multipart form', async () => {
+  const { api, calls } = harness()
+  const file = new File(['image'], 'new.jpg', { type: 'image/jpeg' })
+  await api.getPropertyForEditing('home/1')
+  await api.savePropertyEdit('home/1', { title: 'Nuevo', city: 'Girona' }, [
+    { file }, { preview: 'https://example.com/old-2' }, { preview: 'https://example.com/old-1' },
+  ], 3)
+  assert.equal(calls[0][0], '/api/inmuebles/home%2F1/gestion')
+  assert.equal(calls[1][0], '/api/inmuebles/home%2F1')
+  const options = calls[1][1]
+  assert.equal(options.method, 'PATCH')
+  assert.equal(options.headers.Authorization, 'Bearer firebase-id-token')
+  assert.equal('Content-Type' in options.headers, false)
+  assert.equal(options.body.get('version'), '3')
+  assert.equal(options.body.get('city'), 'Girona')
+  assert.deepEqual(JSON.parse(options.body.get('existing_photos')), ['https://example.com/old-2', 'https://example.com/old-1'])
+  assert.deepEqual(JSON.parse(options.body.get('photo_order')), [
+    { type: 'new', index: 0 }, { type: 'existing', index: 0 }, { type: 'existing', index: 1 },
+  ])
+  assert.equal(options.body.get('photos').name, 'new.jpg')
+})
+
+test('uses authenticated management endpoints and versioned updates', async () => {
+  const { api, calls } = harness()
+  await api.getMyProperties()
+  await api.changePropertyAvailability('home/1', 'pausar', 3)
+  assert.deepEqual(calls.map(([path]) => path), ['/api/inmuebles/mios', '/api/inmuebles/home%2F1/pausar'])
+  assert.deepEqual(calls.map(([, options]) => options.method), ['GET', 'POST'])
+  assert.deepEqual(JSON.parse(calls[1][1].body), { version: 3 })
+  for (const [, options] of calls) assert.equal(options.headers.Authorization, 'Bearer firebase-id-token')
+})
 
 test('sends multipart data, ordered photos and Firebase ID token without setting Content-Type', async () => {
   const { api, calls } = harness()

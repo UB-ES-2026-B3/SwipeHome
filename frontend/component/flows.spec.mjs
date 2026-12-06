@@ -4,15 +4,19 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import react from '@vitejs/plugin-react'
 import { createServer } from 'vite'
+import { assertNoOverflow } from '../e2e/browser-app.mjs'
 import { startChromium, waitFor } from '../e2e/chromium.mjs'
 
 const mocks = new Map([
   ['../api/properties', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
+  ['../api/notifications', fileURLToPath(new URL('./notifications.mock.mjs', import.meta.url))],
+  ['../api/auth', fileURLToPath(new URL('./auth.api.mock.mjs', import.meta.url))],
   ['../hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
+  ['./hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
 ])
 let browser, server, origin
 const success = (data, hold) => ({ status: 200, data, hold })
-const error = (status, text) => ({ status, data: { error: text } })
+const error = (status, text, hold) => ({ status, data: { error: text }, hold })
 const page = (items, cursor = null) => ({ items, next_cursor: cursor })
 const stamp = '2026-11-08T00:00:00Z'
 const home = {
@@ -49,7 +53,7 @@ after(async () => {
 
 function component(name, view, options, assertions) {
   test(name, { timeout: 45000 }, async () => {
-    const tab = await browser.tab()
+    const tab = await browser.tab(options.viewport)
     try {
       await tab.navigate(origin + '/component/index.html')
       await waitFor(() => tab.evaluate(() => Boolean(window.qa)), 'React listo para montar')
@@ -60,6 +64,8 @@ function component(name, view, options, assertions) {
     } catch (failure) {
       await browser.capture(name + '-failed')
       throw failure
+    } finally {
+      await tab.close()
     }
   })
 }
@@ -70,6 +76,494 @@ const release = (tab, key) => tab.evaluate((name) => window.qa.release(name), ke
 const disabled = (tab, selector) => tab.evaluate((query) => document.querySelector(query).disabled, selector)
 const hasButton = (tab, title) => tab.evaluate((label) =>
   [...document.querySelectorAll('button')].some((button) => button.innerText.trim() === label), title)
+
+component('US 10.8 recorrido vendedor-comprador persiste, filtra y comunica estados', 'Journey', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  viewport: { width: 390, height: 844, mobile: true },
+  replies: {
+    getMyProperties: [
+      success({ items: [{ ...home, version: 1, photos: [
+        'data:image/png;base64,iVBORw0KGgo=',
+        'data:image/png;base64,iVBORw0KGgoB',
+      ], can_edit: true, can_pause: true, can_withdraw: true }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', version: 2,
+        photos: ['data:image/png;base64,iVBORw0KGgo=', 'blob:added-photo', 'data:image/png;base64,iVBORw0KGgoB'],
+        can_edit: true, can_pause: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'PAUSED',
+        version: 3, photos: ['data:image/png;base64,iVBORw0KGgo='], can_edit: true, can_reactivate: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'PAUSED',
+        version: 3, can_edit: true, can_reactivate: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'ACTIVE',
+        version: 4, can_edit: true, can_pause: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'ACTIVE',
+        version: 4, can_edit: true, can_pause: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'CLOSED',
+        closure_reason: 'WITHDRAWN', version: 5, can_edit: false,
+      }] }),
+    ],
+    getPropertyForEditing: [success({
+      ...home, version: 1, photos: [
+        'data:image/png;base64,iVBORw0KGgo=',
+        'data:image/png;base64,iVBORw0KGgoB',
+      ], can_edit: true,
+    })],
+    savePropertyEdit: [success({ id: 'home', version: 2 })],
+    changePropertyAvailability: [
+      success({ id: 'home', availability: 'PAUSED', version: 3 }),
+      success({ id: 'home', availability: 'ACTIVE', version: 4 }),
+      success({ id: 'home', availability: 'CLOSED', version: 5 }),
+    ],
+    exploreProperties: [
+      success(page([])),
+      success(page([{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00',
+        photos: ['data:image/png;base64,iVBORw0KGgo='],
+      }])),
+      success(page([{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00',
+        photos: ['data:image/png;base64,iVBORw0KGgo='],
+      }])),
+      success(page([])),
+    ],
+    getSearchPreferences: [success(defaults)],
+    getFilterOptions: [success({ cities: ['Girona'] })],
+    saveSearchPreferences: [success({ ...defaults, city: 'Girona', max_price: '1200.00' })],
+    getConfirmedMatches: [success(page([{
+      ...candidate('match-home', 'Ana'),
+      listing: {
+        ...home, title: 'Piso reformado', availability: 'CLOSED', closure_reason: 'WITHDRAWN',
+      },
+    }]))],
+    getNotifications: [success(page([{
+      id: 'withdrawal-notice',
+      type: 'LISTING_CLOSED',
+      message: 'La vivienda ya no está disponible: Retirada por el propietario.',
+      created_at: stamp,
+      listing: { title: 'Piso reformado' },
+    }]))],
+  },
+}, async (tab) => {
+  const desktop = await browser.tab()
+  await desktop.navigate(origin + '/component/index.html')
+  await waitFor(() => desktop.evaluate(() => Boolean(window.qa)), 'React listo en escritorio')
+  await desktop.evaluate((options) => window.qa.mount('Journey', options), {
+    path: '/vendedor/inmuebles', role: 'SELLER',
+    replies: { getMyProperties: [success({ items: [{ ...home, version: 1, can_edit: true }] })] },
+  })
+  await desktop.text('Mis inmuebles')
+  await assertNoOverflow(desktop, 1280)
+
+  await tab.text('Mis inmuebles')
+  await assertNoOverflow(tab, 390)
+  await tab.keyboardClick('Editar inmueble')
+  await tab.text('Editar inmueble')
+  await tab.fill('#property-title', 'Piso reformado')
+  await tab.fill('#property-city', 'Girona')
+  await tab.fill('#property-price', '1100')
+  await tab.evaluate(() => {
+    const input = document.querySelector('#property-photos-input')
+    const files = new DataTransfer()
+    files.items.add(new File([new Uint8Array([0xff, 0xd8, 0xff, 0x00])], 'added.jpg', { type: 'image/jpeg' }))
+    input.files = files.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.text('Fotografía 3 · Nueva')
+  await tab.click('Mover fotografía 3 hacia delante')
+  await assertNoOverflow(tab, 390)
+  await tab.click('Guardar cambios')
+  await tab.text('Cambios guardados')
+  assert.deepEqual(await tab.evaluate(() => {
+    const [, values, photos, version] = window.qa.calls.find((call) => call.name === 'savePropertyEdit').args
+    return {
+      title: values.title,
+      city: values.city,
+      price: values.price,
+      photos: photos.map((photo) => photo.file ? photo.file.name : photo.preview),
+      version,
+    }
+  }), {
+    title: 'Piso reformado',
+    city: 'Girona',
+    price: '1100',
+    photos: ['data:image/png;base64,iVBORw0KGgo=', 'added.jpg', 'data:image/png;base64,iVBORw0KGgoB'],
+    version: 1,
+  })
+
+  await tab.click('Volver a mis inmuebles')
+  await tab.text('Piso reformado')
+  assert.equal(await tab.evaluate(() => document.querySelector('.seller-properties__card img').getAttribute('src')),
+    'data:image/png;base64,iVBORw0KGgo=')
+  await tab.keyboardClick('Pausar')
+  await tab.text('Inmueble pausado.')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Pausado')), true)
+  assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [['home', 'pausar', 2]])
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-unmatched', replies: window.qa.replies,
+  }))
+  await tab.text('No hay más viviendas por explorar.')
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/vendedor/inmuebles', role: 'SELLER', replies: window.qa.replies,
+  }))
+  await tab.text('Estado: Pausado')
+  await tab.click('Reactivar')
+  await tab.text('Inmueble reactivado.')
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-new', replies: window.qa.replies,
+  }))
+  await tab.text('Piso reformado')
+  await assertNoOverflow(tab, 390)
+  await tab.click('Filtros')
+  await tab.text('Preferencias de búsqueda')
+  await waitFor(() => tab.evaluate(() => Boolean(document.querySelector('#pref-city'))),
+    'opciones de ciudad cargadas')
+  await tab.evaluate(() => {
+    const city = document.querySelector('#pref-city')
+    city.value = 'Girona'
+    city.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.fill('#pref-max-price', '1200')
+  await tab.keyboardClick('Aplicar filtros')
+  await tab.text('Piso reformado')
+  await waitFor(async () => (await calls(tab, 'exploreProperties')).length === 2, 'explorador actualizado con filtros')
+  assert.deepEqual(await calls(tab, 'saveSearchPreferences'), [[{
+    city: 'Girona', postal_code: null, min_price: null, max_price: '1200',
+    min_area: null, max_area: null, bedrooms: null, min_bathrooms: null,
+    people_offered: null, is_shared: null,
+  }]])
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-rated', replies: window.qa.replies,
+  }))
+  await tab.text('No hay más viviendas por explorar.')
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/vendedor/inmuebles', role: 'SELLER', replies: window.qa.replies, confirmResult: false,
+  }))
+  await tab.text('Piso reformado')
+  await tab.click('Retirar')
+  assert.equal((await calls(tab, 'changePropertyAvailability')).length, 0)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Activo')), true)
+  await tab.evaluate(() => { window.qa.confirmResult = true })
+  await tab.click('Retirar')
+  await tab.text('Inmueble retirado; su historial se conserva.')
+  await tab.text('Estado: Cerrado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Retirado por el propietario')), true)
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/matches', role: 'BUYER', replies: window.qa.replies,
+  }))
+  await tab.text('Anuncio cerrado')
+  await tab.click('Notificaciones')
+  await tab.text('La vivienda ya no está disponible: Retirada por el propietario.')
+  await tab.text('Piso reformado')
+  await assertNoOverflow(tab, 390)
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('.notifications-page__item').length), 1)
+  assert.deepEqual(await tab.evaluate(() => window.qa.unexpected), [])
+})
+
+component('US 10.1 estados, paginación y gestión de inmuebles', 'SellerPropertiesPage', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  replies: {
+    getMyProperties: [
+      success({ items: [
+        ...Array.from({ length: 7 }, (_, index) => ({
+          ...home, id: `home-${index}`, title: `Piso ${index}`, version: 3,
+          photos: ['https://example.com/cover.jpg'], can_edit: true, can_pause: true, can_withdraw: true,
+        })),
+        { ...home, id: 'paused', title: 'Piso pausado', availability: 'PAUSED', version: 4, has_pending_proposal: true },
+        { ...home, id: 'closed', title: 'Piso cerrado', availability: 'CLOSED', closure_reason: 'RENTED' },
+      ] }, 'properties'),
+      success({ items: [{ ...home, id: 'home-0', title: 'Piso 0', availability: 'PAUSED', version: 4, can_reactivate: true, can_edit: true, can_withdraw: true }] }),
+    ],
+    changePropertyAvailability: [success({ id: 'home-0', availability: 'PAUSED', version: 4 })],
+  },
+}, async (tab) => {
+  await tab.text('Cargando inmuebles')
+  await waitFor(async () => (await calls(tab, 'getMyProperties')).length > 0, 'consulta de inmuebles iniciada')
+  await release(tab, 'properties')
+  await tab.text('Piso 0')
+  assert.equal(await tab.evaluate(() => document.querySelector('.seller-properties__card img').getAttribute('src')), 'https://example.com/cover.jpg')
+  await tab.text('Página 1 de 2')
+  await tab.click('Siguiente')
+  await tab.text('Piso cerrado')
+  await tab.text('Alquiler acordado')
+  await tab.text('la gestión está bloqueada')
+  assert.equal(await tab.evaluate(() => [...document.querySelectorAll('.seller-properties__card')]
+    .find((card) => card.innerText.includes('Piso pausado')).querySelectorAll('button:disabled').length), 4)
+  await tab.evaluate(() => {
+    const select = document.querySelector('select')
+    select.value = 'CLOSED'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.text('Piso cerrado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Piso pausado')), false)
+  await tab.evaluate(() => {
+    const select = document.querySelector('select')
+    select.value = 'ACTIVE'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.text('Piso 0')
+  await tab.click('Pausar')
+  await tab.text('No hay inmuebles con este estado.')
+  assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [['home-0', 'pausar', 3]])
+})
+
+component('US 10.1 error, reintento y lista vacía', 'SellerPropertiesPage', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  replies: { getMyProperties: [error(503, 'Servicio no disponible.'), success({ items: [] })] },
+}, async (tab) => {
+  await tab.text('Servicio no disponible.')
+  await tab.click('Reintentar')
+  await tab.text('Todavía no tienes inmuebles publicados.')
+  assert.equal(await tab.evaluate(() => document.querySelector('a[href="/publicar"]').textContent), 'Publicar inmueble')
+})
+
+component('US 10.8 tarjeta antigua no registra interés tras cierre', 'BuyerHome', {
+  replies: {
+    exploreProperties: [success(page([home])), success(page([]))],
+    decideProperty: [error(409, 'El anuncio ya no está disponible.')],
+  },
+}, async (tab) => {
+  await tab.text(home.title)
+  await tab.keyboardClick('Me interesa')
+  await tab.text('No hay más viviendas por explorar.')
+  await tab.text('Esta vivienda ya tenía una decisión. Actualizando el explorador…')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [['home', 'LIKE']])
+  assert.equal(await tab.evaluate(() => document.querySelector('.buyer-swipe-card')), null)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('¡Match confirmado!')), false)
+})
+
+component('US 10.1 reactivación y retirada', 'SellerPropertiesPage', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  replies: {
+    getMyProperties: [
+      success({ items: [{ ...home, availability: 'PAUSED', version: 2, can_edit: true, can_reactivate: true, can_withdraw: true }] }),
+      success({ items: [{ ...home, version: 3, can_edit: true, can_pause: true, can_withdraw: true }] }),
+      success({ items: [{ ...home, availability: 'CLOSED', closure_reason: 'WITHDRAWN', version: 4 }] }),
+    ],
+    changePropertyAvailability: [success({ id: 'home', availability: 'ACTIVE', version: 3 }), success({ id: 'home', availability: 'CLOSED', version: 4 })],
+  },
+}, async (tab) => {
+  await tab.text('Estado: Pausado')
+  await tab.click('Reactivar')
+  await tab.text('Estado: Activo')
+  await tab.click('Retirar')
+  await tab.text('Retirado por el propietario')
+  assert.match((await tab.evaluate(() => window.qa.confirmations))[0], /Piso de prueba/)
+  assert.match((await tab.evaluate(() => window.qa.confirmations))[0], /historial/)
+  assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [
+    ['home', 'reactivar', 2], ['home', 'retirar', 3],
+  ])
+})
+
+component('US 10.2 edición conserva cambios, orden y errores', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: {
+    getPropertyForEditing: [
+      success({ ...home, photos: ['https://example.com/one.jpg', 'https://example.com/two.jpg'], version: 3, can_edit: true }),
+      success({ ...home, title: 'Versión en servidor', photos: ['https://example.com/current.jpg'], version: 4, can_edit: true }),
+    ],
+    savePropertyEdit: [error(409, 'El anuncio ha cambiado.'), success({ id: 'home', version: 4 })],
+  },
+}, async (tab) => {
+  await tab.text('Editar inmueble')
+  assert.equal(await tab.evaluate(() => document.querySelector('#property-city').value), 'Barcelona')
+  assert.equal(await tab.evaluate(() => document.querySelector('#property-shared_accommodation').value), 'No')
+  await tab.fill('#property-title', 'Piso reformado')
+  await tab.evaluate(() => {
+    const input = document.querySelector('#property-photos-input')
+    const files = new DataTransfer()
+    files.items.add(new File([new Uint8Array([0xff, 0xd8, 0xff, 0x00])], 'new.jpg', { type: 'image/jpeg' }))
+    input.files = files.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.text('Fotografía 3 · Nueva')
+  await tab.click('Mover fotografía 3 hacia delante')
+  await tab.click('Mover fotografía 2 hacia delante')
+  await tab.click('Retirar fotografía 3')
+  await tab.click('Guardar cambios')
+  await tab.text('El inmueble ha cambiado')
+  await tab.click('Consultar versión actual')
+  await tab.text('Versión en servidor')
+  await tab.text('Versión actual: 4')
+  assert.equal(await tab.evaluate(() => document.querySelector('#property-title').value), 'Piso reformado')
+  assert.deepEqual(await tab.evaluate(() => {
+    const [, values, photos, version] = window.qa.calls.find((call) => call.name === 'savePropertyEdit').args
+    return { title: values.title, photos: photos.map((photo) => photo.file ? photo.file.name : photo.preview), version }
+  }), { title: 'Piso reformado', photos: ['new.jpg', 'https://example.com/one.jpg'], version: 3 })
+  assert.equal((await calls(tab, 'savePropertyEdit')).length, 1)
+  await tab.click('Guardar cambios')
+  await tab.text('Cambios guardados')
+  await tab.click('Volver a mis inmuebles')
+  await tab.text('Lista de inmuebles')
+})
+
+component('US 10.3 operación en curso, error y actualización', 'SellerPropertiesPage', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  replies: {
+    getMyProperties: [
+      success({ items: [{ ...home, version: 2, can_pause: true, can_withdraw: true, can_edit: true }] }),
+      success({ items: [{ ...home, availability: 'PAUSED', version: 3, can_reactivate: true, can_edit: true }] }),
+    ],
+    changePropertyAvailability: [error(409, 'Conflicto.', 'pause')],
+  },
+}, async (tab) => {
+  await tab.text('Estado: Activo')
+  await tab.evaluate(() => {
+    const buttons = [...document.querySelectorAll('button')]
+    const pause = buttons.find((button) => button.textContent === 'Pausar')
+    pause.click()
+    pause.click()
+  })
+  await waitFor(async () => (await calls(tab, 'changePropertyAvailability')).length === 1, 'pausa iniciada')
+  assert.equal(await disabled(tab, '.seller-properties__card button'), true)
+  await release(tab, 'pause')
+  await tab.text('El anuncio ha cambiado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble pausado.')), false)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Activo')), true)
+  await tab.click('Actualizar lista')
+  await tab.text('Estado: Pausado')
+  assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [['home', 'pausar', 2]])
+})
+
+component('US 10.3 una respuesta incoherente no confirma la pausa', 'SellerPropertiesPage', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  replies: {
+    getMyProperties: [success({ items: [{ ...home, version: 2, can_pause: true }] })],
+    changePropertyAvailability: [success({ id: 'home', availability: 'ACTIVE', version: 3 })],
+  },
+}, async (tab) => {
+  await tab.text('Estado: Activo')
+  await tab.click('Pausar')
+  await tab.text('El servidor no confirmó el resultado de la operación.')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble pausado.')), false)
+  assert.equal((await calls(tab, 'getMyProperties')).length, 1)
+})
+
+component('US 10.3 operación confirmada con fallo al recargar', 'SellerPropertiesPage', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  replies: {
+    getMyProperties: [
+      success({ items: [{ ...home, version: 2, can_pause: true }] }),
+      error(503, 'No se pudo actualizar la lista.'),
+      success({ items: [{ ...home, availability: 'PAUSED', version: 3, can_reactivate: true }] }),
+    ],
+    changePropertyAvailability: [success({ id: 'home', availability: 'PAUSED', version: 3 })],
+  },
+}, async (tab) => {
+  await tab.text('Estado: Activo')
+  await tab.click('Pausar')
+  await tab.text('La operación fue confirmada, pero no se pudo actualizar la lista.')
+  await tab.text('No se pudo actualizar la lista.')
+  await tab.click('Reintentar')
+  await tab.text('Estado: Pausado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('no se pudo actualizar la lista')), false)
+})
+
+component('US 10.3 guardado sin confirmación conserva el borrador', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: {
+    getPropertyForEditing: [success({ ...home, photos: ['https://example.com/one.jpg'], version: 5, can_edit: true })],
+    savePropertyEdit: [success({ id: 'home', version: 5 })],
+  },
+}, async (tab) => {
+  await tab.text('Editar inmueble')
+  await tab.fill('#property-title', 'Cambio local')
+  await tab.click('Guardar cambios')
+  await tab.text('El servidor no confirmó el guardado.')
+  assert.equal(await tab.evaluate(() => document.querySelector('#property-title').value), 'Cambio local')
+  assert.equal(await hasButton(tab, 'Consultar versión actual'), true)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Cambios guardados')), false)
+})
+
+component('US 10.3 guardado bloquea cambios y no duplica envíos', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: {
+    getPropertyForEditing: [success({ ...home, photos: ['https://example.com/one.jpg'], version: 5, can_edit: true })],
+    savePropertyEdit: [error(503, 'Error al guardar.', 'save')],
+  },
+}, async (tab) => {
+  await tab.text('Editar inmueble')
+  await tab.fill('#property-title', 'Cambio local')
+  await tab.evaluate(() => {
+    const form = document.querySelector('form')
+    form.requestSubmit()
+    form.requestSubmit()
+  })
+  await waitFor(async () => (await calls(tab, 'savePropertyEdit')).length === 1, 'guardado iniciado')
+  assert.equal(await disabled(tab, '#property-title'), true)
+  await release(tab, 'save')
+  await tab.text('Error al guardar.')
+  assert.equal(await tab.evaluate(() => document.querySelector('#property-title').value), 'Cambio local')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Cambios guardados')), false)
+})
+
+component('US 10.2 cancelar y validar fotografías sin guardar', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: { getPropertyForEditing: [success({ ...home, photos: ['https://example.com/one.jpg'], version: 1, can_edit: true })] },
+}, async (tab) => {
+  await tab.text('Editar inmueble')
+  await tab.evaluate(() => {
+    const input = document.querySelector('#property-photos-input')
+    const files = new DataTransfer()
+    files.items.add(new File([new Uint8Array([0xff, 0xd8, 0xff])], 'new.jpg', { type: 'image/jpeg' }))
+    input.files = files.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.text('Fotografía 2 · Nueva')
+  await tab.click('Descartar nueva fotografía 2')
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('.property-photos__item').length), 1)
+  await tab.click('Retirar fotografía 1')
+  await tab.click('Guardar cambios')
+  await tab.text('Añade al menos una fotografía válida.')
+  assert.equal((await calls(tab, 'savePropertyEdit')).length, 0)
+  await tab.click('Cancelar')
+  await tab.text('Lista de inmuebles')
+  assert.equal((await calls(tab, 'savePropertyEdit')).length, 0)
+})
+
+component('US 10.2 anuncio cerrado no se puede editar', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: { getPropertyForEditing: [success({ ...home, availability: 'CLOSED', can_edit: false })] },
+}, async (tab) => {
+  await tab.text('Este inmueble no se puede editar')
+  assert.equal(await tab.evaluate(() => Boolean(document.querySelector('form'))), false)
+})
+
+component('US 10.2 bloqueo por propuesta o cierre', 'PropertyEdit', {
+  path: '/vendedor/inmuebles/home/editar',
+  role: 'SELLER',
+  replies: { getPropertyForEditing: [success({ ...home, can_edit: false, has_pending_proposal: true })] },
+}, async (tab) => {
+  await tab.text('Este inmueble no se puede editar')
+  assert.equal(await tab.evaluate(() => Boolean(document.querySelector('form'))), false)
+})
 
 component('US 5.8 interés pendiente y confirmación incoherente reintentable', 'BuyerHome', {
   replies: {
@@ -266,4 +760,79 @@ component('US 9.8 una propuesta obsoleta queda sin acciones hasta recuperar el e
   await tab.text('Cancelada')
   assert.equal(await hasButton(tab, 'Rechazar'), false)
   assert.deepEqual(await calls(tab, 'resolveProposal'), [['proposal', 'aceptar']])
+})
+
+component('US 1.1 login valida credenciales y navega al panel del rol', 'App', {
+  path: '/login',
+  user: null,
+  replies: {
+    login: [
+      error(401, 'Email o contraseña incorrectos.'),
+      success({ uid: 'seller', name: 'Vendedora QA', role: 'SELLER' }),
+    ],
+    getActiveProperties: [success({ properties: [] })],
+    getNotifications: [success(page([]))],
+  },
+}, async (tab) => {
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('Introduce un email válido.')
+  await tab.text('La contraseña es obligatoria.')
+  assert.equal((await calls(tab, 'login')).length, 0)
+
+  await tab.fill('#email', 'seller@example.com')
+  await tab.fill('#password', 'incorrecta')
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('Email o contraseña incorrectos.')
+
+  await tab.fill('#password', 'correcta')
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('Sin inmuebles publicados')
+  assert.deepEqual(await calls(tab, 'login'), [
+    [{ email: 'seller@example.com', password: 'incorrecta' }],
+    [{ email: 'seller@example.com', password: 'correcta' }],
+  ])
+})
+
+component('US 1.1 registro valida, permite reintentar y respeta el rol', 'App', {
+  path: '/registro/vendedor',
+  user: null,
+  replies: {
+    registerUser: [
+      error(409, 'El email ya está registrado.'),
+      {
+        status: 201,
+        data: { uid: 'new-seller', name: 'Vendedora QA', email: 'seller@example.com', role: 'SELLER' },
+      },
+    ],
+    getActiveProperties: [success({ properties: [] })],
+    getNotifications: [success(page([]))],
+  },
+}, async (tab) => {
+  await tab.click('Crear cuenta', 'form')
+  await tab.text('El nombre es obligatorio.')
+  await tab.text('El email es obligatorio.')
+  assert.equal((await calls(tab, 'registerUser')).length, 0)
+
+  await tab.fill('#name', 'Vendedora QA')
+  await tab.fill('#email', 'seller@example.com')
+  await tab.fill('#password', 'Test password value 123!')
+  await tab.click('Crear cuenta', 'form')
+  await tab.text('El email ya está registrado.')
+
+  await tab.fill('#email', ' Seller@Example.com ')
+  await tab.click('Crear cuenta', 'form')
+  await tab.text('Sin inmuebles publicados')
+  assert.deepEqual(await calls(tab, 'registerUser'), [
+    [{ name: 'Vendedora QA', email: 'seller@example.com', password: 'Test password value 123!', role: 'SELLER' }],
+    [{ name: 'Vendedora QA', email: 'seller@example.com', password: 'Test password value 123!', role: 'SELLER' }],
+  ])
+})
+
+component('US 1.1 acceso privado redirige al panel del rol autenticado', 'App', {
+  path: '/vendedor/inmuebles',
+  role: 'BUYER',
+  replies: { exploreProperties: [success(page([]))] },
+}, async (tab) => {
+  await tab.text('No hay más viviendas por explorar')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Mis inmuebles')), false)
 })

@@ -41,6 +41,41 @@ export function getActiveProperties(signal) {
   return authenticatedRequest('/api/inmuebles', { signal })
 }
 
+export function getMyProperties(signal) {
+  return authenticatedRequest('/api/inmuebles/mios', { method: 'GET', signal })
+}
+
+export function getPropertyForEditing(propertyId, signal) {
+  return authenticatedRequest(`/api/inmuebles/${encodeURIComponent(propertyId)}/gestion`, { method: 'GET', signal })
+}
+
+export function savePropertyEdit(propertyId, values, photos, version) {
+  const form = new FormData()
+  for (const [name, value] of Object.entries(values)) form.append(name, value)
+  form.append('version', version)
+  const existing = []
+  let newIndex = 0
+  const order = photos.map((photo) => {
+    if (photo.file) {
+      form.append('photos', photo.file)
+      return { type: 'new', index: newIndex++ }
+    }
+    existing.push(photo.preview)
+    return { type: 'existing', index: existing.length - 1 }
+  })
+  form.append('existing_photos', JSON.stringify(existing))
+  form.append('photo_order', JSON.stringify(order))
+  return authenticatedRequest(`/api/inmuebles/${encodeURIComponent(propertyId)}`, { method: 'PATCH', body: form })
+}
+
+export function changePropertyAvailability(propertyId, action, version) {
+  return authenticatedRequest(`/api/inmuebles/${encodeURIComponent(propertyId)}/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version }),
+  })
+}
+
 export function exploreProperties(cursor = null) {
   const query = new URLSearchParams({ limit: '20' })
   if (cursor) query.set('cursor', cursor)

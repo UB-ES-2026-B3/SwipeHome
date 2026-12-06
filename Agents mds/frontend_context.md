@@ -61,6 +61,27 @@ persistencia Firestore de la UI. Persistencia backend del aviso SELLER tras
 re-login sí se probó aparte en Auth/Firestore Emulator. En este árbol no existe
 el productor de confirmación US5 para aviso BUYER; ese evento queda no verificado.
 
+## US10.8 — recorrido vendedor-comprador
+
+Los flujos de componentes con Chromium cubren consulta de «Mis inmuebles»,
+edición/cancelación, validación, reintento, pausa/reactivación, filtros, retirada,
+propuestas, avisos y tarjeta antigua. Auth/API se sustituyen por fixtures en
+esta capa. Los viewports 390×844 y 1280×900 y acciones por teclado se emulan en
+Chromium de escritorio; no equivalen a probar hardware móvil.
+
+La causa UI del error 409 era su ubicación dentro de `.buyer-swipe-card`: ante
+un anuncio cerrado, el backend responde 409 y el refresh elimina esa tarjeta,
+desmontando también su alerta. `BuyerHome` ahora renderiza el mensaje en la
+región del explorador, fuera de la tarjeta; la regresión de componente y el E2E
+verifican que el alert permanece visible y que no se crea el interés.
+
+La ejecución única de `python -m qa.run --suite all` pasó componentes 24/24 y
+E2E 9/9; `npm test` pasó 39/39, lint y build correctos. Las pruebas de navegador
+usan Auth/Firestore Emulator y Azurite locales, o fixtures donde se indica; no
+se usaron servicios de producción ni dispositivos físicos. El resumen y los
+límites están en [frontend README](../frontend/README.md) y
+[resultado.md](../resultado.md).
+
 <details>
 <summary>Historial anterior a US4 (conservado como referencia)</summary>
 
