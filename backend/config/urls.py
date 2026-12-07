@@ -8,6 +8,7 @@ from properties.management_views import (
     withdraw_listing,
 )
 from properties.preference_views import preferences, filter_options
+from properties.alert_views import exploration_alerts, explore_listing_detail
 from django.urls import path
 from accounts.views import current_user, register
 from accounts.profile_views import logout, password, update_profile
@@ -34,6 +35,7 @@ urlpatterns = [
     path("api/propuestas/<str:proposal_id>/<str:action>", proposal_resolution, name="proposal-resolution"),
     path("api/inmuebles/<str:listing_id>/disponibilidad", availability, name="listing-availability"),
     path("api/exploracion/filtros", preferences, name="search-preferences"),
+    path("api/exploracion/alertas", exploration_alerts, name="exploration-alerts"),
     path("api/inmuebles/opciones-filtro", filter_options, name="filter-options"),
     path("api/notificaciones", notifications, name="notifications"),
     path("api/health", health, name="health"),
@@ -42,6 +44,7 @@ urlpatterns = [
     path("api/auth/me/password", password, name="change-password"),
     path("api/auth/logout", logout, name="logout"),
     path("api/inmuebles/explorar", explore_listings, name="explore-listings"),
+    path("api/inmuebles/<str:listing_id>/exploracion", explore_listing_detail, name="explore-listing-detail"),
     path("api/inmuebles/<str:listing_id>/decision", listing_decision, name="listing-decision"),
     path("api/inmuebles", create_property, name="create-property"),
     path("api/inmuebles/decidir", decide_property, name="decide-property"),

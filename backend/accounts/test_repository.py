@@ -107,6 +107,8 @@ BLOB_URL = "https://swipehome.blob.core.windows.net/listings/" + UID + "/abc"
 @patch("accounts.repository.firestore.client")
 @patch("accounts.repository.get_container_client")
 class CreateListingTests(SimpleTestCase):
+    def setUp(self):
+        self.enterContext(patch("accounts.repository._record_publication_event"))
     def reference(self, client):
         return client.return_value.collection.return_value.document.return_value
 
