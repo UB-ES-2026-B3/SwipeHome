@@ -29,10 +29,12 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from azure.core.exceptions import ResourceNotFoundError
 from azure.storage.blob import ContentSettings
 from firebase_admin import auth, firestore
+from google.api_core.exceptions import NotFound
 
-from .azure_storage import get_container_client
+from .azure_storage import get_container_client, get_profile_container_client
 from .fields import normalize_account_email
 from .firebase import get_app
 from .pagination import timestamp
@@ -348,6 +350,11 @@ def process_photo_cleanup(*, limit=100):
             references = list(_listings().where(
                 filter=FieldFilter("photos", "array_contains", photo_url)
             ).limit(1).stream()) if photo_url else []
+            if "profile_key" in data:
+                _delete_unreferenced_profile_photo(data["profile_uid"], data["profile_key"])
+                snapshot.reference.delete()
+                processed += 1
+                continue
             if not references:
                 _delete_photo_blob(photo_url)
             snapshot.reference.update({
@@ -357,11 +364,15 @@ def process_photo_cleanup(*, limit=100):
             })
             processed += 1
         except Exception as cleanup_error:
-            snapshot.reference.update({
-                "attempts": int(data.get("attempts", 0)) + 1,
-                "last_error": type(cleanup_error).__name__,
-                "updated_at": firestore.SERVER_TIMESTAMP,
-            })
+            try:
+                snapshot.reference.update({
+                    "attempts": int(data.get("attempts", 0)) + 1,
+                    "last_error": type(cleanup_error).__name__,
+                    "updated_at": firestore.SERVER_TIMESTAMP,
+                })
+            except NotFound:
+                # Otro proceso pudo completar la limpieza y retirar el registro.
+                continue
             logger.warning(
                 "No se pudo completar una limpieza pendiente (%s).",
                 type(cleanup_error).__name__,
@@ -421,6 +432,109 @@ def update_user_profile(uid, values):
         "uid": uid, "name": updated.display_name or profile["name"],
         "email": normalize_account_email(updated.email), "role": profile["role"],
     }
+
+
+class ProfileNotFound(Exception):
+    pass
+
+
+def get_presentation_fields(uid):
+    return _users().document(uid).get().to_dict()
+
+
+def update_presentation_bio(uid, bio):
+    _users().document(uid).update({"bio": bio})
+
+
+def read_presentation_photo(key):
+    return get_profile_container_client().get_blob_client(key).download_blob().readall()
+
+
+def _profile_cleanup_ref(client, key):
+    return client.collection(PHOTO_CLEANUP_COLLECTION).document(decision_key(key, "profile-photo"))
+
+
+def _profile_cleanup_data(uid, key):
+    return {
+        "profile_uid": uid, "profile_key": key, "processed": False,
+        "attempts": 0, "created_at": firestore.SERVER_TIMESTAMP,
+        "updated_at": firestore.SERVER_TIMESTAMP,
+    }
+
+
+def _delete_unreferenced_profile_photo(uid, key):
+    profile = get_presentation_fields(uid) or {}
+    if (profile.get("profile_photo") or {}).get("key") == key:
+        return
+    try:
+        get_profile_container_client().get_blob_client(key).delete_blob()
+    except ResourceNotFoundError:
+        pass
+
+
+def _cleanup_profile_photo(client, uid, key):
+    ref = _profile_cleanup_ref(client, key)
+    try:
+        _delete_unreferenced_profile_photo(uid, key)
+        ref.delete()
+    except Exception as error:
+        logger.warning("Limpieza de foto de perfil pendiente (%s).", type(error).__name__)
+        try:
+            ref.set(_profile_cleanup_data(uid, key), merge=True)
+        except Exception as queue_error:
+            logger.error("No se pudo registrar la limpieza de foto de perfil (%s).", type(queue_error).__name__)
+
+
+def change_presentation_photo(uid, *, content=None, content_type=None):
+    client = _selection_client()
+    profile_ref = client.collection(USERS_COLLECTION).document(uid)
+    key = None
+    if content is not None:
+        key = f"profiles/{uuid4().hex}"
+        blob = get_profile_container_client().get_blob_client(key)
+        try:
+            blob.upload_blob(content, overwrite=False, content_settings=ContentSettings(content_type=content_type))
+        except Exception:
+            _cleanup_profile_photo(client, uid, key)
+            raise
+
+    def swap(tx):
+        profile = profile_ref.get(transaction=tx).to_dict()
+        if profile is None:
+            raise ProfileNotFound()
+        previous = profile.get("profile_photo")
+        if previous:
+            old_key = previous["key"]
+            tx.set(_profile_cleanup_ref(client, old_key), _profile_cleanup_data(uid, old_key))
+        if previous or key:
+            photo = {"key": key, "content_type": content_type} if key else firestore.DELETE_FIELD
+            tx.update(profile_ref, {"profile_photo": photo})
+        return previous
+
+    try:
+        previous = _run_selection_transaction(client, swap)
+    except Exception:
+        if key:
+            # Una respuesta de commit perdida puede ocultar un cambio confirmado.
+            # Esta escritura en el mismo documento invalida un commit anterior
+            # pendiente y permite limpiar solo una clave definitivamente descartada.
+            def fence(tx):
+                data = profile_ref.get(transaction=tx).to_dict()
+                if data is not None:
+                    if (data.get("profile_photo") or {}).get("key") == key:
+                        return False
+                    tx.update(profile_ref, {"profile_photo_fence": key})
+                return True
+
+            try:
+                if _run_selection_transaction(client, fence):
+                    _cleanup_profile_photo(client, uid, key)
+            except Exception as error:
+                logger.warning("No se pudo confirmar el estado de una foto de perfil (%s).", type(error).__name__)
+        raise
+
+    if previous:
+        _cleanup_profile_photo(client, uid, previous["key"])
 
 
 def _revocation_document(uid, auth_time):
@@ -1626,6 +1740,71 @@ def _conversation_access(tx, client, user, ref, snapshot=None):
     if data["match_id"] != ref.id or any(data[field] != match[field] for field in fields):
         raise MatchNotFound()
     return data, listing
+
+
+def get_authorized_presentation(user, uid):
+    """La misma consulta de solo lectura autoriza el perfil y su imagen."""
+    if len(uid) > 128 or uid in {".", ".."} or (uid.startswith("__") and uid.endswith("__")):
+        return None
+    client = _selection_client()
+    ref = client.collection(USERS_COLLECTION).document(uid)
+
+    def read(tx):
+        target = ref.get(transaction=tx).to_dict()
+        if not target or target.get("role") not in {"BUYER", "SELLER"}:
+            return None
+        if user.role in {"BUYER", "SELLER"} and (
+            user.uid == uid or _can_read_presentation(tx, client, user, uid, target["role"])
+        ):
+            return target
+        return None
+
+    data = _run_selection_transaction(client, read)
+    if data is not None:
+        try:
+            account = auth.get_user(uid, app=get_app())
+        except auth.UserNotFoundError:
+            return None
+        data["name"] = account.display_name or data["name"]
+    return data
+
+
+def _can_read_presentation(tx, client, user, uid, role):
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    from properties.serialization import published_listing
+
+    buyer_uid, seller_uid = (user.uid, uid) if user.role == "BUYER" else (uid, user.uid)
+    buyer_filter = FieldFilter("buyer_uid", "==", buyer_uid)
+    if user.role != role:
+        listings = client.collection(LISTINGS_COLLECTION)
+        if user.role == "BUYER":
+            owned = listings.where(filter=FieldFilter("seller_uid", "==", seller_uid))
+            for snapshot in owned.stream(transaction=tx):
+                data = snapshot.to_dict()
+                if published_listing(data) and listing_availability(data) == "ACTIVE":
+                    return True
+
+        matches = client.collection(MATCHES_COLLECTION).where(filter=buyer_filter)
+        for snapshot in matches.stream(transaction=tx):
+            match = snapshot.to_dict()
+            if match.get("status") not in {"PENDING", "CONFIRMED"}:
+                continue
+            if match.get("seller_uid", seller_uid) != seller_uid or not match.get("listing_id"):
+                continue
+            listing = listings.document(match["listing_id"]).get(transaction=tx).to_dict()
+            if listing and listing.get("seller_uid") == seller_uid:
+                return True
+
+    conversations = client.collection(CONVERSATIONS_COLLECTION).where(filter=buyer_filter)
+    for snapshot in conversations.stream(transaction=tx):
+        if snapshot.to_dict().get("seller_uid") != seller_uid:
+            continue
+        try:
+            _conversation_access(tx, client, user, snapshot.reference, snapshot)
+        except MatchNotFound:
+            continue
+        return True
+    return False
 
 
 def _conversation_header(user, identifier, data, listing):

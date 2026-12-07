@@ -1725,6 +1725,95 @@ button { font-family: var(--font); cursor: pointer; border: none; background: no
   .buyer-matches__actions .btn { flex: 1 1 auto; }
 }
 
+.conversation-open { display: grid; justify-items: start; gap: var(--sp-1); }
+.conversation-open__error { color: var(--c-error); font-size: .875rem; }
+.conversations,
+.conversation { width: min(100% - 32px, 800px); padding: var(--sp-4) 0; text-align: left; }
+.conversations__heading { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin: var(--sp-2) 0 var(--sp-3); }
+.conversations__heading h1 { margin-bottom: 0; font-size: 1.875rem; font-weight: 900; letter-spacing: -0.03em; }
+.conversations__list { display: grid; gap: var(--sp-2); list-style: none; }
+.conversation-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  background: var(--c-white);
+  border: 1px solid var(--c-gray-100);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+}
+.conversation-card:hover { border-color: var(--c-gray-200); box-shadow: 0 4px 16px rgba(0,0,0,0.1); }
+.conversation-card__details { display: grid; gap: 4px; min-width: 0; }
+.conversation-card__details > strong { font-size: 1.05rem; }
+.conversation-card__details > span:not(.conversation-card__preview) { color: var(--c-gray-700); }
+.conversation-card__preview { overflow: hidden; color: var(--c-gray-700); text-overflow: ellipsis; white-space: nowrap; }
+.conversation-card time { flex: 0 0 auto; color: var(--c-gray-700); font-size: .8rem; }
+.conversation__header { padding: var(--sp-2) 0; border-bottom: 1px solid var(--c-gray-100); }
+.conversation__header h1 { font-size: 1.5rem; font-weight: 900; letter-spacing: -0.03em; }
+.conversation__header p { color: var(--c-gray-700); }
+.conversation__history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  height: min(58vh, 640px);
+  min-height: 260px;
+  overflow: auto;
+  padding: var(--sp-2);
+  background: var(--c-gray-50);
+  border: 1px solid var(--c-gray-100);
+  border-radius: var(--r-card);
+  text-align: left;
+  overscroll-behavior: contain;
+}
+.conversation__history > .btn { align-self: center; }
+.conversation__messages { display: flex; flex-direction: column; gap: var(--sp-1); list-style: none; }
+.conversation__message {
+  align-self: flex-start;
+  width: fit-content;
+  max-width: min(82%, 620px);
+  padding: 10px 14px;
+  background: var(--c-white);
+  border: 1px solid var(--c-gray-100);
+  border-radius: 16px 16px 16px 4px;
+  box-shadow: var(--shadow-sm);
+  overflow-wrap: anywhere;
+}
+.conversation__message--mine { align-self: flex-end; background: #fff3f4; border-color: #f3c4c9; border-radius: 16px 16px 4px 16px; }
+.conversation__message--failed { border-color: var(--c-error); }
+.conversation__message p { white-space: pre-wrap; }
+.conversation__message > span { display: block; margin-top: 4px; color: var(--c-gray-700); font-size: .75rem; }
+.conversation__message--failed > span { color: var(--c-error); }
+.conversation__empty { margin: auto; color: var(--c-gray-700); }
+.conversation__composer { display: grid; gap: var(--sp-1); margin-top: var(--sp-2); }
+.conversation__composer label { font-weight: 700; }
+.conversation__composer textarea {
+  width: 100%;
+  min-height: 88px;
+  padding: 12px;
+  resize: vertical;
+  font: inherit;
+  border: 1px solid var(--c-gray-200);
+  border-radius: var(--r-input);
+}
+.conversation__composer textarea:focus-visible { outline: 2px solid var(--c-black); outline-offset: 2px; }
+.conversation__composer-footer { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-2); }
+.conversation__composer-footer > span { color: var(--c-gray-700); font-size: .875rem; }
+.conversation__send-error { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.conversation__send-error [role='alert'],
+.conversation__poll-error { color: var(--c-error); }
+
+@media (max-width: 600px) {
+  .conversations,
+  .conversation { width: min(100% - 24px, 800px); padding: var(--sp-2) 0; }
+  .conversations__heading h1 { font-size: 1.5rem; }
+  .conversation-card { padding: var(--sp-2); }
+  .conversation-card time { max-width: 92px; text-align: right; }
+  .conversation__history { height: min(55vh, 560px); padding: 12px; }
+  .conversation__message { max-width: 90%; }
+}
+
 .login-form__reset-submit {
   display: block;
   margin: var(--sp-3) auto 0;

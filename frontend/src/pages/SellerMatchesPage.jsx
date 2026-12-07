@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { createProposal, decideCandidate, getActiveProperties, getConfirmedMatches, getPendingCandidates, getProposals, resolveProposal } from '../api/properties'
 import { clearProposalRequestId, createProposalRequestId, getProposalRequestId, proposalRequestKey } from '../api/proposalRequests'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { OpenConversationButton } from '../components/OpenConversationButton'
 import { PropertyDetails, PropertyGallery, PropertyPrice } from '../components/PropertyDetails'
 import { useAuth } from '../hooks/useAuth'
 
@@ -115,6 +116,7 @@ function MatchSection({ pending = false, propertyId, saving, onDecision, expireS
                     aria-label={`Proponer selección: ${buyer}, ${listing}`}
                     onClick={() => onPropose(item)}>Proponer selección</button>
                 )}
+                {!pending && <OpenConversationButton matchId={item.id} otherName={buyer} />}
                 {decisionError?.id === item.id && <p className="seller-dashboard__message--error" role="alert">{decisionError.message}</p>}
               </li>
             )
