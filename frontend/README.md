@@ -143,6 +143,18 @@ persistido, pero su creación por US5 queda no verificada. La persistencia del
 aviso de interés al SELLER sí se comprobó con Auth/Firestore Emulator en
 backend, incluyendo cierre y nuevo inicio de sesión.
 
+## Mensajes (US11.1-2)
+
+Compradores y Vendedores autenticados acceden a `/conversaciones` desde la
+navegación principal. Los matches confirmados muestran «Enviar mensaje», que
+abre o recupera la conversación antes de navegar a `/conversaciones/{id}`. El
+listado pagina con cursor y muestra interlocutor, vivienda, último mensaje y
+fecha. En el chat se consultan páginas de historial, se envían mensajes con un
+identificador de cliente estable para reintentos y se consultan novedades cada
+cinco segundos solo mientras la pestaña está visible. Las llamadas usan el ID
+token Firebase y respuestas privadas `no-store`; la autorización definitiva
+la aplica el backend.
+
 ## Integración US6
 
 `api/auth.js` ofrece `updateProfile`, `changePassword` y logout con revocación

@@ -4,12 +4,14 @@ import { useAuth } from '../hooks/useAuth'
 
 const buyerLinks = [
   { to: '/comprador/matches', label: 'Mis matches' },
+  { to: '/conversaciones', label: 'Mensajes' },
   { to: '/notificaciones', label: 'Notificaciones' },
   { to: '/mi-perfil', label: 'Mi perfil' },
 ]
 
 const sellerLinks = [
   { to: '/vendedor/inmuebles', label: 'Mis inmuebles' },
+  { to: '/conversaciones', label: 'Mensajes' },
   { to: '/notificaciones', label: 'Notificaciones' },
   { to: '/mi-perfil', label: 'Mi perfil' },
 ]
