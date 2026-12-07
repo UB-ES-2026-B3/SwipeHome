@@ -169,7 +169,12 @@ class PresentationTests(EmulatorFixture):
             lambda: self.upload("buyer", count=2),
             lambda: self.upload("buyer", field="other"),
         ):
-            self.check(invalid(), 400)
+            self.assertEqual(self.check(invalid(), 400).json(), {
+                "error": {
+                    "code": "INVALID_PROFILE_PHOTO",
+                    "message": "La fotografía debe ser JPEG, PNG o WebP y no superar 5 MiB.",
+                },
+            })
             self.assertEqual(list(self.storage.items.values()), [data])
         for _ in range(2):
             self.assertEqual(self.check(self.api("delete", PHOTO, "buyer"), 204).content, b"")

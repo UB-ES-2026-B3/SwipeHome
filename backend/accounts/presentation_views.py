@@ -47,8 +47,9 @@ def not_found():
 
 
 def invalid_photo():
-    return JsonResponse({"errors": {
-        "photo": "La fotografía debe ser JPEG, PNG o WebP y no superar 5 MiB.",
+    return JsonResponse({"error": {
+        "code": "INVALID_PROFILE_PHOTO",
+        "message": "La fotografía debe ser JPEG, PNG o WebP y no superar 5 MiB.",
     }}, status=400)
 
 
