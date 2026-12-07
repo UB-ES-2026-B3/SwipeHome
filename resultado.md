@@ -804,3 +804,57 @@ La suite contiene 10 casos directos de gestión y 17 de selección definitiva. C
   `backend/README.md`, `frontend/README.md`,
   `Agents mds/us10_backend.md`, `Agents mds/frontend_context.md` y
   `Agents mds/infra_context.md`.
+
+---
+
+# US11.7 — Verificación de APIs de conversaciones
+
+## Cambios realizados
+
+- Se ampliaron los tests HTTP en `backend/properties/test_conversations.py`:
+  ambas cuentas consultan la conversación común y sus datos; rutas GET no
+  autenticadas devuelven 401 y un tercero no puede acceder a conversaciones
+  ajenas.
+- El payload inválido con `client_message_id` fijo y `content: " "` verifica
+  400 y compara persistencia antes/después, incluyendo ausencia de mensaje.
+- La paginación `before`/`after` prueba llegada de mensajes durante el recorrido
+  y no omisiones; dos viviendas verifican historiales independientes.
+- Se refuerzan las comprobaciones de mensajes/avisos únicos tras reintentos y
+  de resumen/aviso coherentes tras un fallo de commit y retry.
+- No se modificó código de producción: no se encontró un defecto confirmado.
+
+## Criterios de aceptación
+
+| CA | Prueba | Resultado |
+|---|---|---|
+| CA-01 | `test_open_once_for_both_participants` | **Pasa:** BUYER y SELLER comparten el ID de conversación; PENDING/REJECTED se rechazan. |
+| CA-02 | `test_open_once_for_both_participants`, `test_permissions_validation_and_private_responses` | **Pasa con emuladores:** solo participantes ven la conversación, vivienda y otro usuario. |
+| CA-03 | `test_permissions_validation_and_private_responses`, `test_pausing_and_closing_preserve_match_and_history` | **Pasa:** texto y espacios/saltos se conservan; otro participante lo consulta. |
+| CA-04 | `test_sequence_pages_and_distinct_homes` | **Pasa API:** `after` permite obtener novedades sin recargar la página. No verifica actualización visual automática/push. |
+| CA-05 | `test_sequence_pages_and_distinct_homes`, `test_history_survives_logout_and_direct_client_access_is_denied` | **Pasa con emuladores:** cursores de historial, novedades, persistencia y re-login. |
+| CA-06 | `test_permissions_validation_and_private_responses`, `test_rechecks_match_for_existing_conversations` | **Pasa con Auth Emulator:** 401 anónimo; tercero recibe 404 y no obtiene conversaciones ajenas. |
+| CA-07 | `test_permissions_validation_and_private_responses` | **Pasa:** vacíos, blancos, límite, tipos/UUID inválidos y campos extra rechazados; el payload especificado no escribe mensaje ni aviso. |
+| CA-08 | `test_concurrent_sends_idempotency_and_latest_summary` | **Pasa con Firestore Emulator:** reintentos iguales producen un mensaje/aviso; contenido distinto con la misma clave da 409. |
+| CA-09 | `test_concurrent_sends_idempotency_and_latest_summary`, `test_sequence_pages_and_distinct_homes` | **Pasa con Firestore Emulator:** secuencias distintas, orden y separación de viviendas comprobados. |
+| CA-10 | `test_commit_failure_rolls_back_message_summary_and_notice` | **Pasa con fallo inyectado:** commit rechazado no altera documentos; retry conserva mensaje, resumen y aviso coherentes. |
+
+## Verificación y límites
+
+- Comando completo de README ejecutado una vez con Firebase Auth y Firestore
+  Emulator local: **290/290 tests pasaron**, cero omitidos.
+- Tras añadir asserts finales de cantidad de documentos y estado del retry,
+  las dos pruebas específicas de concurrencia/idempotencia y rollback pasaron
+  **2/2**.
+- Las carreras usan hilos y barreras con solicitudes HTTP reales. El fallo
+  prueba una precondición inválida en el commit emulado y compara el estado
+  Firestore antes y después.
+- Una ejecución previa reveló que un assert antiguo esperaba siempre `home`
+  primero, lo que no respeta el desempate contractual por ID cuando los
+  timestamps coinciden. El test ahora compara el orden real (`updated_at DESC`,
+  ID DESC) y verifica las dos páginas sin pérdidas. No se cambió producto.
+- No se conectó Firebase de producción. No se probaron el frontend, la
+  actualización visual automática/push ni índices compuestos en producción.
+- Archivos modificados: `backend/properties/test_conversations.py`,
+  `Agents mds/us11_backend.md`, `Agents mds/backend_context.md`,
+  `backend/README.md` y `resultado.md`.
+- Commit propuesto (sin crear commit): `test(us11.7): verificar contratos y concurrencia de conversaciones`

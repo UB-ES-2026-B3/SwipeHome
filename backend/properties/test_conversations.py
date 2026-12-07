@@ -6,6 +6,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import requests
+from google.api_core.datetime_helpers import DatetimeWithNanoseconds
 from google.cloud.firestore_v1.transaction import Transaction
 
 from accounts import repository
@@ -65,6 +66,13 @@ class ConversationIntegrationTests(EmulatorFixture):
         self.assertEqual(first["id"], second["id"])
         self.assertEqual({first["other_user"]["id"], second["other_user"]["id"]}, {self.uids["buyer"], self.uids["seller"]})
         self.assertEqual(len(self.rows("conversations")), 1)
+        for user, other in (("buyer", "seller"), ("seller", "buyer")):
+            page = self.assert_status(self.request("GET", "/api/conversaciones", user), 200)
+            self.assertEqual([item["id"] for item in page["items"]], [first["id"]])
+            self.assertEqual(page["items"][0]["other_user"]["id"], self.uids[other])
+            self.assertEqual(page["items"][0]["inmueble"]["id"], "home")
+            detail = self.assert_status(self.request("GET", f"/api/conversaciones/{first['id']}", user), 200)
+            self.assertEqual(detail["id"], first["id"])
         self.assertIsNone(first["last_message"])
         self.assertEqual(first["created_at"], first["updated_at"])
         self.assertEqual(first["updated_at"], second["updated_at"])
@@ -72,6 +80,15 @@ class ConversationIntegrationTests(EmulatorFixture):
 
     def test_permissions_validation_and_private_responses(self):
         url = self.prepare()
+        conversation_id = url.rsplit("/", 1)[1]
+        for method, path, body in (
+            ("POST", f"/api/matches/{conversation_id}/conversacion", {}),
+            ("GET", "/api/conversaciones", None),
+            ("GET", url, None),
+            ("GET", url + "/mensajes", None),
+            ("POST", url + "/mensajes", {"client_message_id": str(uuid4()), "content": "Hola"}),
+        ):
+            self.assert_status(self.request(method, path, body=body), 401)
         self.assert_status(self.request("GET", url), 401)
         self.assert_status(self.request("GET", url, token="invalid"), 401)
         self.assert_status(self.request("GET", url, "outsider"), 404)
@@ -96,6 +113,15 @@ class ConversationIntegrationTests(EmulatorFixture):
             self.assert_status(self.request("GET", url + "/mensajes?" + query, "buyer"), 400)
         for query in ("limit=0", "limit=51", "cursor=no-valido", "cursor=", "uid=other"):
             self.assert_status(self.request("GET", "/api/conversaciones?" + query, "seller"), 400)
+        before_invalid = self.snapshot()
+        invalid = self.assert_status(self.request("POST", url + "/mensajes", "buyer", body={
+            "client_message_id": "c6e1d32a-7873-4cc3-917c-806ecf64ae10",
+            "content": " ",
+        }), 400)
+        self.assertEqual(set(invalid), {"error"})
+        self.assertEqual(self.snapshot(), before_invalid)
+        message_collection = self.collections["conversations"].document(conversation_id).collection("messages")
+        self.assertEqual(list(message_collection.stream()), [])
         prefix = " \n🪴 <b>Hola</b> "
         text = prefix + "é" * (2000 - len(prefix))
         message = self.assert_status(self.send(url, text, key), 201)
@@ -116,6 +142,10 @@ class ConversationIntegrationTests(EmulatorFixture):
         self.assertEqual(self.assert_status(first, 200), message)
         self.assertEqual([notice["conversation_id"] for notice in self.notices("seller")], [message["conversation_id"]])
         self.assertEqual(self.notices("buyer"), [])
+        message_collection = (
+            self.collections["conversations"].document(message["conversation_id"]).collection("messages")
+        )
+        self.assertEqual(len(list(message_collection.stream())), 1)
         self.assert_status(self.send(url, "Distinto", key), 409)
 
         responses = self.race("send_conversation_message", lambda: self.send(url, "Dos"),
@@ -127,8 +157,13 @@ class ConversationIntegrationTests(EmulatorFixture):
         self.assertEqual(detail["updated_at"], messages[-1]["created_at"])
         self.assertEqual(len(self.notices("seller")), 2)
         self.assertEqual(len(self.notices("buyer")), 1)
-        self.assertEqual(len(self.assert_status(self.request("GET", url + "/mensajes", "buyer"), 200)["items"]), 3)
+        history = self.assert_status(self.request("GET", url + "/mensajes", "buyer"), 200)["items"]
+        self.assertEqual(len(history), 3)
+        self.assertEqual(len({message["id"] for message in history}), 3)
+        notice_count = len(self.notices("seller")) + len(self.notices("buyer"))
         self.assertEqual(self.assert_status(self.send(url, "Hola", key), 200), message)
+        self.assertEqual(len(list(message_collection.stream())), 3)
+        self.assertEqual(len(self.notices("seller")) + len(self.notices("buyer")), notice_count)
 
     def test_sequence_pages_and_distinct_homes(self):
         first = self.prepare()
@@ -152,14 +187,47 @@ class ConversationIntegrationTests(EmulatorFixture):
             self.assertEqual([m["sequence"] for m in page["items"]], expected)
             self.assertEqual((page["next_before"], page["next_after"]), (before, after))
 
+        initial = self.assert_status(self.request("GET", first + "/mensajes", "buyer",
+                                                   params={"limit": 2, "after": 0}), 200)
+        observed = [message["sequence"] for message in initial["items"]]
+        self.assertEqual(observed, [1, 2])
+        self.assertEqual(self.assert_status(self.send(first, "6"), 201)["sequence"], 6)
+        middle = self.assert_status(self.request("GET", first + "/mensajes", "buyer",
+                                                  params={"limit": 2, "after": observed[-1]}), 200)
+        observed.extend(message["sequence"] for message in middle["items"])
+        self.assertEqual(self.assert_status(self.send(first, "7"), 201)["sequence"], 7)
+        while True:
+            page = self.assert_status(self.request("GET", first + "/mensajes", "buyer",
+                                                    params={"limit": 2, "after": observed[-1]}), 200)
+            if not page["items"]:
+                break
+            observed.extend(message["sequence"] for message in page["items"])
+        self.assertEqual(observed, list(range(1, 8)))
+
+        second_url = f"/api/conversaciones/{second['id']}"
+        self.assertEqual(self.assert_status(self.send(second_url, "Solo segunda vivienda"), 201)["sequence"], 1)
+        second_history = self.assert_status(self.request("GET", second_url + "/mensajes", "buyer"), 200)["items"]
+        self.assertEqual([message["content"] for message in second_history], ["Solo segunda vivienda"])
+        first_history = self.assert_status(self.request("GET", first + "/mensajes", "buyer"), 200)["items"]
+        self.assertNotIn("Solo segunda vivienda", [message["content"] for message in first_history])
+
         path = "/api/conversaciones"
         page = self.assert_status(self.request("GET", path, "seller", params={"limit": 1}), 200)
-        self.assertEqual(page["items"][0]["inmueble"]["id"], "home")
-        self.assertNotIn("created_at", page["items"][0])
+        self.assertEqual(len(page["items"]), 1)
         params = {"limit": 1, "cursor": page["next_cursor"]}
         self.assert_status(self.request("GET", path, "buyer", params=params), 400)
         tail = self.assert_status(self.request("GET", path, "seller", params=params), 200)
-        self.assertEqual(tail["items"][0]["id"], second["id"])
+        listed = page["items"] + tail["items"]
+        self.assertEqual({item["id"] for item in listed}, {first.rsplit("/", 1)[1], second["id"]})
+        self.assertEqual(
+            [item["id"] for item in listed],
+            [item["id"] for item in sorted(
+                listed,
+                key=lambda item: (DatetimeWithNanoseconds.from_rfc3339(item["updated_at"]), item["id"]),
+                reverse=True,
+            )],
+        )
+        self.assertTrue(all("created_at" not in item for item in listed))
         self.assertIsNone(tail["next_cursor"])
 
     def test_commit_failure_rolls_back_message_summary_and_notice(self):
@@ -181,7 +249,14 @@ class ConversationIntegrationTests(EmulatorFixture):
         self.assertEqual(self.snapshot(), before)
         page = self.assert_status(self.request("GET", url + "/mensajes", "buyer"), 200)
         self.assertEqual(page["items"], [])
-        self.assertEqual(self.assert_status(self.send(url, "texto privado", key), 201)["sequence"], 1)
+        retry = self.assert_status(self.send(url, "texto privado", key), 201)
+        self.assertEqual(retry["sequence"], 1)
+        detail = self.assert_status(self.request("GET", url, "seller"), 200)
+        self.assertEqual(detail["last_message"]["id"], retry["id"])
+        self.assertEqual(detail["last_message"]["content"], "texto privado")
+        notices = self.notices("seller")
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]["conversation_id"], retry["conversation_id"])
 
     def test_pausing_and_closing_preserve_match_and_history(self):
         url = self.prepare()
