@@ -6,12 +6,20 @@ from django.core.validators import validate_email
 from .fields import normalize_account_email
 
 
-def validate_profile_update(data):
+def validate_profile_update(data, *, presentation=False):
     if not isinstance(data, dict):
         return None, {"body": "Debe ser un objeto JSON."}
-    if not data or set(data) - {"name", "email"}:
-        return None, {"body": "Envía name o email; no se permiten otros campos."}
+    allowed = {"name", "email", "bio"} if presentation else {"name", "email"}
+    if not data or set(data) - allowed:
+        fields = "name, email o bio" if presentation else "name o email"
+        return None, {"body": f"Envía {fields}; no se permiten otros campos."}
     values, errors = {}, {}
+    if "bio" in data:
+        bio = data["bio"]
+        if not isinstance(bio, str) or len(bio) > 1000 or any("\ud800" <= char <= "\udfff" for char in bio):
+            errors["bio"] = "La presentación debe ser texto de hasta 1000 caracteres."
+        else:
+            values["bio"] = bio if bio.strip() else ""
     if "name" in data:
         if not isinstance(data["name"], str):
             errors["name"] = "El nombre debe ser texto."
