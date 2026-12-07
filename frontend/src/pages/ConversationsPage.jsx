@@ -89,7 +89,11 @@ export function ConversationsPage() {
               const date = formattedDate(lastMessage?.created_at || conversation.updated_at)
               return (
                 <li key={conversation.id}>
-                  <Link className="conversation-card" to={`/conversaciones/${encodeURIComponent(conversation.id)}`}>
+                  <Link
+                    className="conversation-card"
+                    to={`/conversaciones/${encodeURIComponent(conversation.id)}`}
+                    aria-label={`Abrir conversación con ${conversation.other_user?.name || 'Usuario no disponible'} sobre ${conversation.inmueble?.title || 'Vivienda no disponible'}`}
+                  >
                     <span className="conversation-card__details">
                       <strong>{conversation.other_user?.name || 'Usuario no disponible'}</strong>
                       <span>{conversation.inmueble?.title || 'Vivienda no disponible'}</span>

@@ -141,9 +141,9 @@ una precondición real del commit y compara el estado Firestore antes/después.
 | Criterio | Evidencia automatizada | Resultado y límite |
 |---|---|---|
 | CA-01 — Acceso desde match confirmado | `test_open_once_for_both_participants` abre con BUYER y SELLER, verifica 201/200 y el mismo ID; match PENDING/REJECTED devuelve 409. | **Pasa con Auth/Firestore Emulator.** |
-| CA-02 — Conversaciones propias | `test_open_once_for_both_participants`, `test_permissions_validation_and_private_responses`: ambos participantes ven la vivienda y la otra persona; el tercero no recibe conversaciones ajenas. | **Pasa con Auth/Firestore Emulator.** La presentación visual no se probó. |
+| CA-02 — Conversaciones propias | `test_open_once_for_both_participants`, `test_permissions_validation_and_private_responses`: ambos participantes ven la vivienda y la otra persona; el tercero no recibe conversaciones ajenas. | **Pasa con Auth/Firestore Emulator.** La presentación visual se cubre aparte en US11.8 con API mockeada. |
 | CA-03 — Envío | `test_permissions_validation_and_private_responses`, `test_pausing_and_closing_preserve_match_and_history`: texto con espacios/salto de línea preservado y consultable por el otro participante. | **Pasa con Auth/Firestore Emulator.** |
-| CA-04 — Recepción/actualización | `test_sequence_pages_and_distinct_homes` consulta novedades mediante `after` mientras llegan mensajes nuevos; `test_pausing_and_closing_preserve_match_and_history` consulta el envío del otro participante. | **Pasa el contrato de consulta API.** No se probó actualización automática de una interfaz abierta ni transporte push. |
+| CA-04 — Recepción/actualización | `test_sequence_pages_and_distinct_homes`; UI `US 11.8 recibe mensajes nuevos por actualización periódica sin perder los recientes` | **Pasa:** backend verifica `after` con emulador; la UI verifica polling de cinco segundos con fixture. No se prueba push. |
 | CA-05 — Historial | `test_sequence_pages_and_distinct_homes`, `test_history_survives_logout_and_direct_client_access_is_denied`: recorrido `before`/`after`, secuencias sin omisiones y re-login. | **Pasa con Auth/Firestore Emulator.** |
 | CA-06 — Privacidad | `test_permissions_validation_and_private_responses`, `test_rechecks_match_for_existing_conversations`: 401 anónimo, 404 para tercero y revocación del acceso si el match deja de estar confirmado. | **Pasa con Auth/Firestore Emulator.** El listado de un tercero está vacío, sin exponer conversaciones ajenas. |
 | CA-07 — Validación | `test_permissions_validation_and_private_responses`: vacío, espacios, longitud excesiva, tipos incorrectos, UUID inválido y campos extra; el payload de espacio exacto devuelve 400 sin mensaje, resumen ni aviso nuevos. | **Pasa con Auth/Firestore Emulator.** |
@@ -167,7 +167,19 @@ y luego ID DESC, así que timestamps iguales pueden colocar primero la otra
 conversación. Se corrigió el assert para validar las claves y el orden del
 contrato, además de cursor sin pérdida; no se modificó código de producción.
 
-No hubo acceso a Firebase real, despliegue, ni integración de navegador/frontend.
-Los tokens y Firestore se validaron localmente con emuladores; estos no certifican
-índices compuestos disponibles en producción.
+No hubo acceso a Firebase real ni despliegue. Los tokens y Firestore se
+validaron localmente con emuladores; estos no certifican índices compuestos
+disponibles en producción.
+
+### Evidencia de interfaz US11.8
+
+La verificación del recorrido de chat se documenta en
+[frontend README](../frontend/README.md) y [resultado.md](../resultado.md).
+`node --test component/flows.spec.mjs` pasó 32/32, incluidos los ocho casos
+US11.8; `npm test` pasó 42/42, lint y build terminaron correctamente. La UI
+usa fixtures locales para Auth/API: la prueba cubre polling visible, cursores,
+retry, navegación, cancelación, logout/re-login, HTML literal y 404, pero no
+es una conexión de navegador a Firestore ni un test de push. El backend no se
+modificó ni se reejecutó en esta historia; su evidencia US11.7 permanece como
+referencia independiente.
 

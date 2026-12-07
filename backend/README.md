@@ -913,5 +913,7 @@ conservación al pausar/cerrar y rollback/reintento. Utiliza solicitudes HTTP
 reales contra Django, Auth Emulator y Firestore Emulator locales. En la
 verificación US11.7, el comando completo `manage.py test accounts properties`
 pasó **290/290 tests**, sin omisiones; los 8 tests específicos de conversación
-pasaron dentro de esa ejecución. No se conectó Firebase de producción ni se
-probó la actualización automática de la interfaz.
+pasaron dentro de esa ejecución. No se conectó Firebase de producción. La
+actualización de la interfaz se verificó aparte en US11.8 con Chromium y API
+mockeada; el alcance y sus límites están en
+[frontend README](../frontend/README.md) y [US11 backend context](../Agents%20mds/us11_backend.md).
