@@ -7,6 +7,7 @@ import { createServer } from 'vite'
 import { startChromium, waitFor } from '../e2e/chromium.mjs'
 
 const mocks = new Map([
+  ['../api/conversations', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/properties', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
 ])
