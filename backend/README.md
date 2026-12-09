@@ -905,3 +905,15 @@ la verificación aislada desde `backend/`:
 ```powershell
 npx.cmd --yes --package firebase-tools@15.34.1 firebase emulators:exec --project demo-swipehome-us4 --only auth,firestore --config tests/firebase.json ".venv\Scripts\python.exe -B manage.py test properties.test_conversations --verbosity 2"
 ```
+
+La suite comprueba permisos de ambos participantes y terceros, apertura
+concurrente, validación de contenido, texto literal, idempotencia y avisos,
+secuencias concurrentes, paginación con novedades, aislamiento entre viviendas,
+conservación al pausar/cerrar y rollback/reintento. Utiliza solicitudes HTTP
+reales contra Django, Auth Emulator y Firestore Emulator locales. En la
+verificación US11.7, el comando completo `manage.py test accounts properties`
+pasó **290/290 tests**, sin omisiones; los 8 tests específicos de conversación
+pasaron dentro de esa ejecución. No se conectó Firebase de producción. La
+actualización de la interfaz se verificó aparte en US11.8 con Chromium y API
+mockeada; el alcance y sus límites están en
+[frontend README](../frontend/README.md) y [US11 backend context](../Agents%20mds/us11_backend.md).

@@ -143,6 +143,61 @@ persistido, pero su creación por US5 queda no verificada. La persistencia del
 aviso de interés al SELLER sí se comprobó con Auth/Firestore Emulator en
 backend, incluyendo cierre y nuevo inicio de sesión.
 
+## Mensajes (US11.1-8)
+
+Compradores y Vendedores autenticados acceden a `/conversaciones` desde la
+navegación principal. Los matches confirmados muestran «Enviar mensaje», que
+abre o recupera la conversación antes de navegar a `/conversaciones/{id}`. El
+listado pagina con cursor y muestra interlocutor, vivienda, último mensaje y
+fecha. En el chat se consultan páginas de historial, se envían mensajes con un
+identificador de cliente estable para reintentos y se consultan novedades cada
+cinco segundos solo mientras la pestaña está visible. Las llamadas usan el ID
+token Firebase y respuestas privadas `no-store`; la autorización definitiva
+la aplica el backend.
+
+### Verificación US11.8 — recorrido del chat
+
+Los tests de navegador instrumentado montan la SPA real en Chromium y sustituyen
+Auth/API por fixtures locales. Cubren acceso desde match, listado de ambos
+roles, envío/respuesta, polling real de cinco segundos, paginación anterior,
+estados de envío, retry tras desconexión simulada, enlace de notificación,
+respuesta 404 de permisos, cambio de chat, logout/re-login de Buyer y Seller,
+expiración de sesión, contenido HTML mostrado como texto, teclado y viewports
+390×844 y 1280×900. La prueba de logout retiene una petición de polling,
+comprueba su `AbortSignal` y que no se inicien más consultas después de cerrar
+sesión. Estas pruebas no conectan el navegador a Firebase/Firestore ni al
+backend real.
+
+| CA | Evidencia | Resultado y límite |
+|---|---|---|
+| CA-01 | `US 11.8 comprador abre el chat desde un match y el contenido HTML se presenta como texto` | **Pasa con mocks:** match confirmado abre la conversación devuelta por API. |
+| CA-02 | `US 11.8 vendedor consulta el chat, carga historial anterior y responde con teclado`; logout/re-login de ambos roles | **Pasa con mocks:** muestra interlocutor, vivienda y conversación propia; no es una consulta de UI a Firestore. |
+| CA-03 | `US 11.8 vendedor consulta el chat...` | **Pasa con mocks:** el envío válido se muestra como confirmado. |
+| CA-04 | `US 11.8 recibe mensajes nuevos por actualización periódica sin perder los recientes` | **Pasa con mocks:** el sondeo de cinco segundos incorpora novedades y conserva el historial cargado. No prueba push. |
+| CA-05 | `US 11.8 vendedor consulta el chat...`; `US 11.8 cerrar sesión limpia el chat...` | **Pasa con mocks:** cursor anterior conserva mensajes recientes y Buyer/Seller recuperan el chat tras re-login. La persistencia real ya fue comprobada por las pruebas backend de US11.7 con emuladores; no se repitieron aquí. |
+| CA-06 | `US 11.8 el enlace de notificación abre la conversación indicada y respeta el 404 de permisos` | **Pasa con mocks:** el detalle 404 no revela historial; las pruebas backend US11.7 verifican autorización con Auth/Firestore Emulator. |
+| CA-07 | `US 11.8 comprador abre el chat...`; pruebas de contrato backend US11.7 | **Pasa con mocks/emuladores:** UI deshabilita enviar vacío o >2000 caracteres; los tipos inválidos y respuesta 400 se cubren en backend. |
+| CA-08 | `US 11.8 el enlace de notificación...`; pruebas de avisos US11.7 | **Pasa con mocks/emuladores:** aviso abre el ID de conversación indicado; idempotencia y ausencia de duplicados se verificaron en Firestore Emulator en US11.7. |
+| CA-09 | `US 11.8 cambiar de chat aborta la carga anterior y no mezcla los mensajes`; `US 11.8 recibe mensajes nuevos...` | **Pasa con mocks:** IDs/rutas aislados y secuencias en orden; separación persistente entre viviendas se verificó en backend US11.7. |
+| CA-10 | `US 11.8 conserva el texto y el identificador de cliente al reintentar un envío fallido`; `US 11.8 cerrar sesión limpia el chat...` | **Pasa con fallo de red simulado:** conserva texto/UUID al retry, evita duplicado visual y cancela el polling al logout. No simula una caída de red física. |
+
+Verificación final: `node --test component/flows.spec.mjs` **32/32**;
+`npm test` **42/42**; `npm run lint` y `npm run build` pasan. Para repetir
+los flujos de Chromium desde `frontend/`, establecer antes el ejecutable local:
+
+```powershell
+$env:SWIPEHOME_E2E_CHROME = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+node --test component/flows.spec.mjs
+npm test
+npm run lint
+npm run build
+```
+
+El responsive y teclado se comprobaron en Chrome de escritorio con viewports
+emulados, no en hardware móvil. No se usaron servicios ni credenciales de
+producción. La validación backend de US11.7 está registrada en
+[README backend](../backend/README.md) y [resultado.md](../resultado.md).
+
 ## Integración US6
 
 `api/auth.js` ofrece `updateProfile`, `changePassword` y logout con revocación

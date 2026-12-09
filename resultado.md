@@ -804,3 +804,113 @@ La suite contiene 10 casos directos de gestión y 17 de selección definitiva. C
   `backend/README.md`, `frontend/README.md`,
   `Agents mds/us10_backend.md`, `Agents mds/frontend_context.md` y
   `Agents mds/infra_context.md`.
+
+---
+
+# US11.7 — Verificación de APIs de conversaciones
+
+## Cambios realizados
+
+- Se ampliaron los tests HTTP en `backend/properties/test_conversations.py`:
+  ambas cuentas consultan la conversación común y sus datos; rutas GET no
+  autenticadas devuelven 401 y un tercero no puede acceder a conversaciones
+  ajenas.
+- El payload inválido con `client_message_id` fijo y `content: " "` verifica
+  400 y compara persistencia antes/después, incluyendo ausencia de mensaje.
+- La paginación `before`/`after` prueba llegada de mensajes durante el recorrido
+  y no omisiones; dos viviendas verifican historiales independientes.
+- Se refuerzan las comprobaciones de mensajes/avisos únicos tras reintentos y
+  de resumen/aviso coherentes tras un fallo de commit y retry.
+- No se modificó código de producción: no se encontró un defecto confirmado.
+
+## Criterios de aceptación
+
+| CA | Prueba | Resultado |
+|---|---|---|
+| CA-01 | `test_open_once_for_both_participants` | **Pasa:** BUYER y SELLER comparten el ID de conversación; PENDING/REJECTED se rechazan. |
+| CA-02 | `test_open_once_for_both_participants`, `test_permissions_validation_and_private_responses` | **Pasa con emuladores:** solo participantes ven la conversación, vivienda y otro usuario. |
+| CA-03 | `test_permissions_validation_and_private_responses`, `test_pausing_and_closing_preserve_match_and_history` | **Pasa:** texto y espacios/saltos se conservan; otro participante lo consulta. |
+| CA-04 | `test_sequence_pages_and_distinct_homes` | **Pasa API:** `after` permite obtener novedades sin recargar la página. No verifica actualización visual automática/push. |
+| CA-05 | `test_sequence_pages_and_distinct_homes`, `test_history_survives_logout_and_direct_client_access_is_denied` | **Pasa con emuladores:** cursores de historial, novedades, persistencia y re-login. |
+| CA-06 | `test_permissions_validation_and_private_responses`, `test_rechecks_match_for_existing_conversations` | **Pasa con Auth Emulator:** 401 anónimo; tercero recibe 404 y no obtiene conversaciones ajenas. |
+| CA-07 | `test_permissions_validation_and_private_responses` | **Pasa:** vacíos, blancos, límite, tipos/UUID inválidos y campos extra rechazados; el payload especificado no escribe mensaje ni aviso. |
+| CA-08 | `test_concurrent_sends_idempotency_and_latest_summary` | **Pasa con Firestore Emulator:** reintentos iguales producen un mensaje/aviso; contenido distinto con la misma clave da 409. |
+| CA-09 | `test_concurrent_sends_idempotency_and_latest_summary`, `test_sequence_pages_and_distinct_homes` | **Pasa con Firestore Emulator:** secuencias distintas, orden y separación de viviendas comprobados. |
+| CA-10 | `test_commit_failure_rolls_back_message_summary_and_notice` | **Pasa con fallo inyectado:** commit rechazado no altera documentos; retry conserva mensaje, resumen y aviso coherentes. |
+
+## Verificación y límites
+
+- Comando completo de README ejecutado una vez con Firebase Auth y Firestore
+  Emulator local: **290/290 tests pasaron**, cero omitidos.
+- Tras añadir asserts finales de cantidad de documentos y estado del retry,
+  las dos pruebas específicas de concurrencia/idempotencia y rollback pasaron
+  **2/2**.
+- Las carreras usan hilos y barreras con solicitudes HTTP reales. El fallo
+  prueba una precondición inválida en el commit emulado y compara el estado
+  Firestore antes y después.
+- Una ejecución previa reveló que un assert antiguo esperaba siempre `home`
+  primero, lo que no respeta el desempate contractual por ID cuando los
+  timestamps coinciden. El test ahora compara el orden real (`updated_at DESC`,
+  ID DESC) y verifica las dos páginas sin pérdidas. No se cambió producto.
+- No se conectó Firebase de producción. No se probaron el frontend, la
+  actualización visual automática/push ni índices compuestos en producción.
+- Archivos modificados: `backend/properties/test_conversations.py`,
+  `Agents mds/us11_backend.md`, `Agents mds/backend_context.md`,
+  `backend/README.md` y `resultado.md`.
+- Commit propuesto (sin crear commit): `test(us11.7): verificar contratos y concurrencia de conversaciones`
+
+# US11.8 — Verificación del recorrido completo de comunicación
+
+## Cambios realizados
+
+- `ConversationRoute` remonta el chat por `conversationId`, evitando conservar
+  mensajes y estado de otra conversación.
+- El historial anterior y el envío aceptan `AbortSignal`; las peticiones se
+  cancelan al cambiar de conversación o desmontar el chat.
+- El chat muestra los estados `Enviando…`, `No enviado` y `Confirmado` y anuncia
+  cambios del historial con `aria-live`.
+- Las tarjetas de «Mensajes» identifican accesiblemente a la persona y vivienda.
+  Los avisos `MESSAGE` enlazan al ID de conversación y el GET protegido sigue
+  decidiendo si la cuenta puede entrar.
+- Se añadieron ocho recorridos de Chromium en `frontend/component/flows.spec.mjs`
+  y soporte de fixtures locales para mensajes, reintentos de red, logout y
+  expiración. No se modificó el backend ni las dependencias.
+
+## Criterios de aceptación
+
+| CA | Prueba | Resultado |
+|---|---|---|
+| CA-01 — Acceso desde match confirmado | `US 11.8 comprador abre el chat desde un match y el contenido HTML se presenta como texto` | **Pasa con mocks:** abre desde match y envía el mensaje desde el rol Buyer. |
+| CA-02 — Conversaciones propias | `US 11.8 vendedor consulta el chat, carga historial anterior y responde con teclado`; `US 11.8 cerrar sesión limpia el chat, detiene consultas y permite recuperar el historial` | **Pasa con mocks:** lista, identidad interlocutor/vivienda y acceso de Buyer/Seller. |
+| CA-03 — Envío | Casos Buyer desde match y Seller en conversación | **Pasa con mocks:** ambos envían y el destinatario visualiza el mismo contenido confirmado. |
+| CA-04 — Recepción/actualización | `US 11.8 recibe mensajes nuevos por actualización periódica sin perder los recientes` | **Pasa con mocks:** el timer real de cinco segundos obtiene `after` y agrega la novedad sin perder el mensaje reciente ni el anterior. No hay push. |
+| CA-05 — Historial | `US 11.8 vendedor consulta el chat...`; logout/re-login de ambos roles | **Pasa con mocks:** `before` carga mensajes anteriores y los dos roles recuperan historial. Persistencia real del backend verificada previamente en US11.7 con emuladores; no reejecutada. |
+| CA-06 — Privacidad | `US 11.8 el enlace de notificación abre la conversación indicada y respeta el 404 de permisos` | **Pasa con mocks:** 404 no muestra mensajes. Acceso de terceros del API verificado previamente con Auth/Firestore Emulator en US11.7. |
+| CA-07 — Validación | `US 11.8 comprador abre el chat...`; `test_permissions_validation_and_private_responses` (US11.7) | **Pasa con mocks/emulador:** UI impide vacío y >2000 caracteres; API rechazó tipos inválidos y otros payloads en US11.7. |
+| CA-08 — Notificaciones | `US 11.8 el enlace de notificación...`; `test_concurrent_sends_idempotency_and_latest_summary` (US11.7) | **Pasa con mocks/emulador:** enlace abre la conversación indicada; aviso único e idempotencia ya se probaron en Firestore Emulator. |
+| CA-09 — Orden e independencia | `US 11.8 cambiar de chat aborta la carga anterior y no mezcla los mensajes`; `US 11.8 recibe mensajes nuevos...`; `test_sequence_pages_and_distinct_homes` (US11.7) | **Pasa con mocks/emulador:** no mezcla chats y conserva orden/páginas; independencia entre viviendas probada antes en Firestore Emulator. |
+| CA-10 — Fallos y reintentos | `US 11.8 conserva el texto y el identificador de cliente al reintentar un envío fallido`; `US 11.8 cerrar sesión limpia el chat...` | **Pasa con fallo simulado:** desconexión inyectada, texto y UUID conservados, un único mensaje visible; polling retenido se aborta al cerrar sesión y no vuelve a consultar. |
+
+## Verificación y límites
+
+- `node --test component/flows.spec.mjs`: **32/32**; los ocho casos US11.8
+  pasan. Pruebas en Chromium local, con fixture API/Auth, sin servicios externos.
+- `npm test`: **42/42**. Esta orden no descubre `flows.spec.mjs`; por eso se
+  ejecutó la suite Chromium explícitamente.
+- `npm run lint` y `npm run build`: pasan.
+- Los viewports 390×844 y 1280×900 y navegación por teclado pasan en Chromium de
+  escritorio emulado. No equivale a probar móvil físico ni lector de pantalla.
+- La desconexión y los 404 son respuestas inyectadas en el harness; no son fallos
+  de una conexión real. El polling usa el timer de la UI, pero la persistencia de
+  los mensajes y permisos se verificó aparte en US11.7.
+- No se volvió a ejecutar el backend porque no hubo cambios en sus fuentes.
+  Auth/Firestore de producción, Azure, Web Push y transporte push no se probaron.
+
+Archivos modificados por US11.8: `frontend/src/App.jsx`,
+`frontend/src/pages/ConversationPage.jsx`,
+`frontend/src/pages/ConversationsPage.jsx`,
+`frontend/src/pages/NotificationsPage.jsx`,
+`frontend/component/api.mock.mjs`, `frontend/component/mount.jsx`,
+`frontend/component/flows.spec.mjs`, `frontend/README.md`,
+`backend/README.md`, `Agents mds/frontend_context.md`,
+`Agents mds/us11_backend.md` y `resultado.md`.

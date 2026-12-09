@@ -265,3 +265,8 @@ Firebase Bearer, el historial por secuencia y el commit conjunto de mensaje,
 resumen y aviso US7. Un match CONFIRMED habilita una conversación compartida.
 US9/10 conservan el match cuando cierran o pausan un anuncio y US11 consulta
 esa disponibilidad para la cabecera.
+
+US11.7: las pruebas HTTP de conversación verifican los 10 CA con Auth y
+Firestore Emulator. La suite backend completa pasó 290 tests sin omisiones;
+detalle y límites en [US11 backend](us11_backend.md). No se probó frontend,
+Firebase de producción ni transporte push.

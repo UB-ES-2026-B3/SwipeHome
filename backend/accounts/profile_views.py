@@ -37,10 +37,15 @@ def json_body(request):
 @never_cache
 @require_http_methods(["PATCH", "PUT"])
 def update_profile(request):
+    return update_profile_response(request)
+
+
+def update_profile_response(request, *, serialize=None):
     try:
         session = verified_session(request)
         try:
-            values, errors = validate_profile_update(json_body(request))
+            data = json_body(request)
+            values, errors = validate_profile_update(data, presentation=serialize is not None)
         except (ValueError, UnicodeDecodeError):
             return JsonResponse({"error": "Se requiere un objeto application/json válido."}, status=400)
         if errors:
@@ -49,7 +54,13 @@ def update_profile(request):
         continuity = None
         if "email" in values:
             continuity = auth.create_custom_token(session["uid"], app=get_app()).decode("ascii")
-        profile = repository.update_user_profile(session["uid"], values)
+        uid = session["uid"]
+        bio = values.pop("bio", None)
+        profile = repository.update_user_profile(uid, values) if values else repository.get_user_profile(uid)
+        if profile is not None and serialize is not None:
+            if bio is not None:
+                repository.update_presentation_bio(uid, bio)
+            profile = serialize(profile)
         if profile is None:
             return JsonResponse({"error": "Tu cuenta está incompleta."}, status=404)
         if continuity:

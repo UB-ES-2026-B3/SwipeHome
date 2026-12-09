@@ -82,6 +82,32 @@ se usaron servicios de producción ni dispositivos físicos. El resumen y los
 límites están en [frontend README](../frontend/README.md) y
 [resultado.md](../resultado.md).
 
+## US11.8 — recorrido completo de comunicación
+
+`/conversaciones` y `/conversaciones/{id}` están integradas con las rutas de
+match y notificaciones. El chat cancela las solicitudes de historial y envío al
+cambiar de conversación o salir; cada conversación se monta con su propio
+estado. Los mensajes anuncian estados pendiente/fallido/confirmado, el polling
+actualiza cada cinco segundos mientras la pestaña está visible y el contenido
+se renderiza como texto. Los avisos `MESSAGE` enlazan al detalle; el GET de
+conversación sigue siendo la comprobación de permisos del servidor.
+
+La suite `frontend/component/flows.spec.mjs` monta la SPA real en Chromium con
+Auth/API locales simulados. Sus ocho casos US11.8 verifican Buyer y Seller,
+envío/respuesta, polling, `before`, retry con el mismo UUID, notificación/404,
+cancelación al cambiar de chat, logout/re-login de ambos roles, expiración,
+HTML literal, teclado y viewports de 390×844 y 1280×900. La desconexión de envío
+y el polling retenido al cerrar sesión se inyectan en el harness; se comprueba
+el estado final de la UI y las solicitudes canceladas.
+
+Resultado verificado: suite Chromium **32/32**, `npm test` **42/42**, lint y
+build pasan. UI verificada con fixtures, no con Auth/Firestore reales desde el
+navegador. Los contratos backend, permisos, persistencia, secuencias e
+idempotencia de US11.7 ya se verificaron con Auth/Firestore Emulator; no se
+repitieron en US11.8. No se probó push, hardware móvil ni servicios reales.
+El informe por CA está en [frontend README](../frontend/README.md) y
+[resultado.md](../resultado.md).
+
 <details>
 <summary>Historial anterior a US4 (conservado como referencia)</summary>
 
