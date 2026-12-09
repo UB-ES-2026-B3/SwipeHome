@@ -161,7 +161,7 @@ export async function startChromium(executable) {
       }
 
       async function keyboardClick(label) {
-        for (let tabIndex = 0; tabIndex < 25; tabIndex++) {
+        for (let tabIndex = 0; tabIndex < 50; tabIndex++) {
           await key('Tab', 9)
           if (await evaluate((expected) => {
             const node = document.activeElement
