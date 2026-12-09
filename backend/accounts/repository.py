@@ -25,6 +25,8 @@ Colección `listings`, con id generado por Firestore:
 import hashlib
 import json
 import logging
+import threading
+from datetime import timezone
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -131,11 +133,19 @@ def create_listing(uid, *, values, photos) -> dict:
             _cleanup_uploaded(uploaded)
             raise
 
+    event_id = _publication_event_id(reference.id)
+    event_ref = client.collection(PUBLICATION_EVENTS_COLLECTION).document(event_id)
+    event_payload = _build_publication_event(event_id, reference.id)
+    batch = client.batch()
+    batch.create(reference, listing)
+    batch.create(event_ref, event_payload)
+
     try:
-        reference.create(listing)
+        batch.commit()
     except Exception:
         try:
             snapshot = reference.get()
+            event_snapshot = event_ref.get()
         except Exception as probe_error:
             logger.error(
                 "No se pudo determinar si la publicación %s se guardó (%s); "
@@ -152,11 +162,13 @@ def create_listing(uid, *, values, photos) -> dict:
                 "no se borran sus fotografías.",
                 reference.id,
             )
-            _record_publication_event(reference.id, client=client)
+            if not event_snapshot.exists:
+                _ensure_publication_event(event_ref, event_id, reference.id)
+            _schedule_publication_event_processing(event_id)
             return {"id": reference.id}
         _cleanup_uploaded(uploaded)
         raise
-    _record_publication_event(reference.id, client=client)
+    _schedule_publication_event_processing(event_id)
     return {"id": reference.id}
 
 
@@ -1064,6 +1076,18 @@ def get_exploration_alerts(uid):
     }
 
 
+def _commit_timestamp(tx):
+    write_results = getattr(tx, "write_results", None)
+    commit_time = getattr(write_results[0], "update_time", None) if write_results else None
+    if commit_time is None:
+        commit_time = getattr(tx, "commit_time", None)
+    if commit_time is None:
+        return None
+    if hasattr(commit_time, "ToDatetime"):
+        return commit_time.ToDatetime(tzinfo=timezone.utc)
+    return commit_time
+
+
 def set_exploration_alerts(uid, enabled):
     from .pagination import timestamp
 
@@ -1080,25 +1104,26 @@ def set_exploration_alerts(uid, enabled):
                     "activated_at": current["activated_at"],
                     "updated_at": firestore.SERVER_TIMESTAMP,
                 }, merge=True)
-            else:
-                tx.set(ref, {
-                    "enabled": True,
-                    "activated_at": firestore.SERVER_TIMESTAMP,
-                    "updated_at": firestore.SERVER_TIMESTAMP,
-                })
-        else:
+                return {"enabled": True, "activated_at": current["activated_at"], "tx": tx, "use_commit_time": False}
             tx.set(ref, {
-                "enabled": False,
-                "activated_at": None,
+                "enabled": True,
+                "activated_at": firestore.SERVER_TIMESTAMP,
                 "updated_at": firestore.SERVER_TIMESTAMP,
-            }, merge=True)
+            })
+            return {"enabled": True, "activated_at": None, "tx": tx, "use_commit_time": True}
+        tx.set(ref, {
+            "enabled": False,
+            "activated_at": None,
+            "updated_at": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+        return {"enabled": False, "activated_at": None, "tx": tx, "use_commit_time": False}
 
-    _run_selection_transaction(client, write)
-    snap = ref.get()
-    data = snap.to_dict() or {}
-    activated_at = data.get("activated_at") if data.get("enabled") else None
+    result = _run_selection_transaction(client, write)
+    if not result["enabled"]:
+        return {"enabled": False, "activated_at": None}
+    activated_at = _commit_timestamp(result["tx"]) if result.get("use_commit_time") else result["activated_at"]
     return {
-        "enabled": bool(data.get("enabled", False)),
+        "enabled": True,
         "activated_at": timestamp(activated_at) if activated_at is not None else None,
     }
 
@@ -1124,75 +1149,114 @@ def get_explorer_listing(buyer_uid, listing_id):
     return listing_item(listing_id, data)
 
 
-def _record_publication_event(listing_id, *, client=None):
-    """Registra el evento duradero PROPERTY_PUBLISHED y dispara el primer lote sin bloquear."""
+def _publication_event_id(listing_id):
+    return f"publication_event_{listing_id}"
+
+
+def _build_publication_event(event_id, listing_id):
+    return {
+        "event_id": event_id,
+        "type": "PROPERTY_PUBLISHED",
+        "inmueble_id": listing_id,
+        "published_at": firestore.SERVER_TIMESTAMP,
+        "processed": False,
+        "attempts": 0,
+        "last_cursor_uid": None,
+        "created_at": firestore.SERVER_TIMESTAMP,
+        "updated_at": firestore.SERVER_TIMESTAMP,
+    }
+
+
+def _ensure_publication_event(event_ref, event_id, listing_id):
     from google.api_core.exceptions import AlreadyExists
 
-    db = client or firestore.client(app=get_app())
-    event_id = f"publication_event_{listing_id}"
-    event_ref = db.collection(PUBLICATION_EVENTS_COLLECTION).document(event_id)
     try:
-        event_ref.create({
-            "event_id": event_id,
-            "type": "PROPERTY_PUBLISHED",
-            "inmueble_id": listing_id,
-            "published_at": firestore.SERVER_TIMESTAMP,
-            "processed": False,
-            "attempts": 0,
-            "last_cursor_uid": None,
-            "created_at": firestore.SERVER_TIMESTAMP,
-            "updated_at": firestore.SERVER_TIMESTAMP,
-        })
+        event_ref.create(_build_publication_event(event_id, listing_id))
     except AlreadyExists:
         pass
     except Exception as error:
         logger.error("No se pudo registrar el evento de publicación %s (%s).", listing_id, type(error).__name__)
-        return
-    try:
-        process_publication_events(limit=1, event_id=event_id, max_batches=1)
-    except Exception as error:
-        logger.warning("Procesamiento diferido de avisos para %s (%s).", listing_id, type(error).__name__)
 
 
-def _deliver_property_match_notice(client, buyer_uid, listing_id, listing, event_id, published_at):
-    from properties.preferences import fingerprint, matches_preferences
+def _schedule_publication_event_processing(event_id):
+    """Despacha el procesamiento asíncrono en segundo plano sin bloquear la petición HTTP."""
+    def run():
+        try:
+            process_publication_events(limit=1, event_id=event_id)
+        except Exception as error:
+            logger.warning("Procesamiento diferido de avisos para %s (%s).", event_id, type(error).__name__)
 
-    alert_ref = client.collection(EXPLORATION_ALERTS_COLLECTION).document(buyer_uid)
-    alert_snap = alert_ref.get()
-    if not alert_snap.exists:
-        return False
-    alert = alert_snap.to_dict() or {}
-    activated_at = alert.get("activated_at")
-    if alert.get("enabled") is not True or activated_at is None or published_at is None:
-        return False
-    if activated_at >= published_at:
-        return False
+    worker = threading.Thread(target=run, name=f"pub-event-{event_id}", daemon=True)
+    worker.start()
 
-    user_snap = client.collection(USERS_COLLECTION).document(buyer_uid).get()
-    if not user_snap.exists or (user_snap.to_dict() or {}).get("role") != "BUYER":
-        return False
 
-    swipe_snap = client.collection(SWIPES_COLLECTION).document(decision_key(buyer_uid, listing_id)).get()
-    if swipe_snap.exists:
-        return False
+def _deliver_property_match_notice(client, buyer_uid, listing_id, event_ref, event_id, published_at):
+    from properties.preferences import fingerprint, matches_preferences, validate_preferences
+    from properties.serialization import published_listing
 
-    preferences = get_search_preferences(buyer_uid)
-    if not matches_preferences(listing, preferences):
-        return False
-    pref_version = fingerprint(preferences)
-
+    result_ref = event_ref.collection("results").document(buyer_uid)
     notif_id = "property-match-" + decision_key(buyer_uid, listing_id)
     notif_ref = client.collection(NOTIFICATIONS_COLLECTION).document(notif_id)
+    listing_ref = client.collection(LISTINGS_COLLECTION).document(listing_id)
+    alert_ref = client.collection(EXPLORATION_ALERTS_COLLECTION).document(buyer_uid)
+    user_ref = client.collection(USERS_COLLECTION).document(buyer_uid)
+    swipe_ref = client.collection(SWIPES_COLLECTION).document(decision_key(buyer_uid, listing_id))
+    pref_ref = client.collection(PREFERENCES_COLLECTION).document(buyer_uid)
+
+    def _record_skip(tx, reason):
+        tx.create(result_ref, {
+            "outcome": "SKIPPED",
+            "reason": reason,
+            "recorded_at": firestore.SERVER_TIMESTAMP,
+        })
+        return False
 
     def write(tx):
-        if notif_ref.get(transaction=tx).exists:
+        # Todas las lecturas antes de cualquier escritura en la transacción.
+        result_snap = result_ref.get(transaction=tx)
+        if result_snap.exists:
             return False
-        # Reconfirmar dentro de la transacción que no se decidió mientras tanto ni se desactivaron alertas.
-        if client.collection(SWIPES_COLLECTION).document(decision_key(buyer_uid, listing_id)).get(transaction=tx).exists:
+        notif_snap = notif_ref.get(transaction=tx)
+        listing_snap = listing_ref.get(transaction=tx)
+        alert_snap = alert_ref.get(transaction=tx)
+        user_snap = user_ref.get(transaction=tx)
+        swipe_snap = swipe_ref.get(transaction=tx)
+        pref_snap = pref_ref.get(transaction=tx)
+
+        if notif_snap.exists:
+            tx.create(result_ref, {
+                "outcome": "NOTIFIED",
+                "notification_id": notif_id,
+                "recorded_at": firestore.SERVER_TIMESTAMP,
+            })
             return False
-        current_alert = alert_ref.get(transaction=tx).to_dict() or {}
-        if current_alert.get("enabled") is not True:
-            return False
+
+        listing = listing_snap.to_dict() if listing_snap.exists else None
+        if not listing or not published_listing(listing) or listing_availability(listing) != "ACTIVE":
+            return _record_skip(tx, "LISTING_INACTIVE")
+
+        alert = alert_snap.to_dict() if alert_snap.exists else {}
+        activated_at = alert.get("activated_at")
+        if (
+            not alert_snap.exists
+            or alert.get("enabled") is not True
+            or activated_at is None
+            or published_at is None
+            or activated_at >= published_at
+        ):
+            return _record_skip(tx, "ALERTS_INACTIVE_OR_RETROACTIVE")
+
+        if not user_snap.exists or (user_snap.to_dict() or {}).get("role") != "BUYER":
+            return _record_skip(tx, "NOT_BUYER")
+
+        if swipe_snap.exists:
+            return _record_skip(tx, "ALREADY_DECIDED")
+
+        preferences, errors = validate_preferences(pref_snap.to_dict() if pref_snap.exists else {})
+        if errors or not matches_preferences(listing, preferences):
+            return _record_skip(tx, "PREFERENCES_MISMATCH")
+
+        pref_version = fingerprint(preferences)
         tx.create(notif_ref, {
             "recipient_uid": buyer_uid,
             "type": "PROPERTY_MATCH",
@@ -1202,6 +1266,12 @@ def _deliver_property_match_notice(client, buyer_uid, listing_id, listing, event
             "preferences_version": pref_version,
             "event_id": event_id,
             "created_at": firestore.SERVER_TIMESTAMP,
+        })
+        tx.create(result_ref, {
+            "outcome": "NOTIFIED",
+            "notification_id": notif_id,
+            "preferences_version": pref_version,
+            "recorded_at": firestore.SERVER_TIMESTAMP,
         })
         return True
 
@@ -1259,7 +1329,7 @@ def process_publication_events(*, limit=100, batch_size=PUBLICATION_EVENT_BATCH_
                 batch_snaps = list(q.limit(batch_size).stream())
                 for alert_snap in batch_snaps:
                     _deliver_property_match_notice(
-                        client, alert_snap.id, listing_id, listing,
+                        client, alert_snap.id, listing_id, event_ref,
                         event.get("event_id", event_snap.id), published_at,
                     )
                 done_all = len(batch_snaps) < batch_size
@@ -1267,8 +1337,14 @@ def process_publication_events(*, limit=100, batch_size=PUBLICATION_EVENT_BATCH_
 
                 def advance(tx):
                     cur = event_ref.get(transaction=tx)
-                    if not cur.exists or (cur.to_dict() or {}).get("processed"):
-                        return False
+                    if not cur.exists:
+                        return False, True, None
+                    cur_data = cur.to_dict() or {}
+                    if cur_data.get("processed"):
+                        return False, True, cur_data.get("last_cursor_uid")
+                    persisted_cursor = cur_data.get("last_cursor_uid")
+                    if persisted_cursor != last_cursor:
+                        return False, False, persisted_cursor
                     updates = {
                         "last_cursor_uid": next_cursor,
                         "updated_at": firestore.SERVER_TIMESTAMP,
@@ -1277,11 +1353,14 @@ def process_publication_events(*, limit=100, batch_size=PUBLICATION_EVENT_BATCH_
                         updates["processed"] = True
                         updates["processed_at"] = firestore.SERVER_TIMESTAMP
                     tx.update(event_ref, updates)
-                    return done_all
+                    return True, done_all, next_cursor
 
-                if _run_selection_transaction(client, advance):
+                advanced, is_processed, persisted_cursor = _run_selection_transaction(client, advance)
+                if advanced and is_processed:
                     processed_events += 1
-                last_cursor = next_cursor
+                if is_processed:
+                    break
+                last_cursor = persisted_cursor if not advanced else next_cursor
                 batches_done += 1
                 if done_all or not batch_snaps:
                     break
