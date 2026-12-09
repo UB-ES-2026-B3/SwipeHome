@@ -107,8 +107,25 @@ BLOB_URL = "https://swipehome.blob.core.windows.net/listings/" + UID + "/abc"
 @patch("accounts.repository.firestore.client")
 @patch("accounts.repository.get_container_client")
 class CreateListingTests(SimpleTestCase):
+    def setUp(self):
+        self.schedule = self.enterContext(patch("accounts.repository._schedule_publication_event_processing"))
+
+    def references(self, client):
+        listing_ref = MagicMock()
+        event_ref = MagicMock()
+        def collection_side_effect(name):
+            col = MagicMock()
+            if name == repository.LISTINGS_COLLECTION:
+                col.document.return_value = listing_ref
+            elif name == repository.PUBLICATION_EVENTS_COLLECTION:
+                col.document.return_value = event_ref
+            return col
+        client.return_value.collection.side_effect = collection_side_effect
+        return listing_ref, event_ref
+
     def reference(self, client):
-        return client.return_value.collection.return_value.document.return_value
+        listing_ref, _ = self.references(client)
+        return listing_ref
 
     def blob(self, container):
         blob = container.return_value.get_blob_client.return_value
@@ -119,27 +136,35 @@ class CreateListingTests(SimpleTestCase):
         return SimpleUploadedFile(name, b"data", content_type=content_type)
 
     def test_writes_listing_to_firestore_with_verified_seller(self, container, client, get_app):
-        reference = self.reference(client)
+        reference, event_ref = self.references(client)
         reference.id = "listing-123"
         self.blob(container)
 
         result = repository.create_listing(UID, values=dict(VALUES), photos=[self.photo()])
 
         client.assert_called_once_with(app=get_app.return_value)
-        client.return_value.collection.assert_called_once_with("listings")
-        reference.create.assert_called_once()
-        written = reference.create.call_args.args[0]
+        batch = client.return_value.batch.return_value
+        self.assertEqual(batch.create.call_count, 2)
+        self.assertIs(batch.create.call_args_list[0].args[0], reference)
+        self.assertIs(batch.create.call_args_list[1].args[0], event_ref)
+        batch.commit.assert_called_once_with()
+        written = batch.create.call_args_list[0].args[1]
+        event_written = batch.create.call_args_list[1].args[1]
         self.assertEqual(written["seller_uid"], UID)
         self.assertEqual(written["price_cents"], 95050)
         self.assertEqual(written["surface_hundredths"], 6550)
         # Se guarda la URL pública del blob, sin token ni SAS.
         self.assertEqual(written["photos"], [BLOB_URL])
+        self.assertEqual(event_written["type"], "PROPERTY_PUBLISHED")
+        self.assertEqual(event_written["inmueble_id"], "listing-123")
+        self.assertIs(event_written["published_at"], written["created_at"])
+        self.schedule.assert_called_once_with("publication_event_listing-123")
         self.assertEqual(result, {"id": "listing-123"})
 
     def test_multiple_photo_urls_keep_upload_order_and_listing_association(
         self, container, client, get_app
     ):
-        reference = client.return_value.collection.return_value.document.return_value
+        reference, _ = self.references(client)
         reference.id = "listing-with-ordered-photos"
         first_blob = MagicMock(url="https://example/first")
         second_blob = MagicMock(url="https://example/second")
@@ -155,13 +180,14 @@ class CreateListingTests(SimpleTestCase):
         )
 
         paths = [call.args[0] for call in container.return_value.get_blob_client.call_args_list]
-        saved = reference.create.call_args.args[0]
+        saved = client.return_value.batch.return_value.create.call_args_list[0].args[1]
         self.assertEqual(saved["seller_uid"], UID)
         self.assertEqual(saved["photos"], ["https://example/first", "https://example/second"])
         self.assertTrue(all(path.startswith(f"{UID}/") for path in paths))
         self.assertNotEqual(paths[0], paths[1])
 
     def test_uploads_each_photo_with_its_content_type_and_naming(self, container, client, get_app):
+        self.references(client)
         blobs = [MagicMock(url=f"https://example/{index}") for index in range(2)]
         container.return_value.get_blob_client.side_effect = blobs
         photos = [self.photo("one.jpg", "image/jpeg"), self.photo("two.webp", "image/webp")]
@@ -181,10 +207,11 @@ class CreateListingTests(SimpleTestCase):
             self.assertIs(call.kwargs["overwrite"], True)
             self.assertIsInstance(call.kwargs["content_settings"], ContentSettings)
             self.assertEqual(call.kwargs["content_settings"].content_type, photo.content_type)
-        written = self.reference(client).create.call_args.args[0]
+        written = client.return_value.batch.return_value.create.call_args_list[0].args[1]
         self.assertEqual(written["photos"], ["https://example/0", "https://example/1"])
 
     def test_storage_failure_deletes_already_uploaded_photos(self, container, client, get_app):
+        self.references(client)
         first_blob = MagicMock()
         second_blob = MagicMock()
         second_blob.upload_blob.side_effect = OSError("storage failure")
@@ -195,12 +222,13 @@ class CreateListingTests(SimpleTestCase):
             repository.create_listing(UID, values=dict(VALUES), photos=photos)
 
         first_blob.delete_blob.assert_called_once_with()
-        self.reference(client).create.assert_not_called()
+        client.return_value.batch.return_value.commit.assert_not_called()
 
     def test_firestore_failure_deletes_uploaded_photos(self, container, client, get_app):
-        reference = self.reference(client)
-        reference.create.side_effect = ServiceUnavailable("caído")
+        reference, event_ref = self.references(client)
+        client.return_value.batch.return_value.commit.side_effect = ServiceUnavailable("caído")
         reference.get.return_value.exists = False
+        event_ref.get.return_value.exists = False
         blob = self.blob(container)
 
         with self.assertRaises(ServiceUnavailable):
@@ -209,9 +237,10 @@ class CreateListingTests(SimpleTestCase):
         blob.delete_blob.assert_called_once_with()
 
     def test_cleanup_failure_is_logged_by_class_name_only(self, container, client, get_app):
-        reference = self.reference(client)
-        reference.create.side_effect = ServiceUnavailable("caído")
+        reference, event_ref = self.references(client)
+        client.return_value.batch.return_value.commit.side_effect = ServiceUnavailable("caído")
         reference.get.return_value.exists = False
+        event_ref.get.return_value.exists = False
         blob = self.blob(container)
         blob.delete_blob.side_effect = OSError("detalle-interno-del-error")
 
@@ -222,9 +251,10 @@ class CreateListingTests(SimpleTestCase):
         self.assertNotIn("detalle-interno-del-error", logs.output[0])
 
     def test_confirmed_firestore_failure_deletes_uploaded_photos(self, container, client, get_app):
-        reference = self.reference(client)
-        reference.create.side_effect = ServiceUnavailable("private firestore details")
+        reference, event_ref = self.references(client)
+        client.return_value.batch.return_value.commit.side_effect = ServiceUnavailable("private firestore details")
         reference.get.return_value.exists = False
+        event_ref.get.return_value.exists = False
         first_blob = MagicMock()
         second_blob = MagicMock()
         container.return_value.get_blob_client.side_effect = [first_blob, second_blob]
@@ -239,7 +269,7 @@ class CreateListingTests(SimpleTestCase):
                 ],
             )
 
-        reference.create.assert_called_once()
+        client.return_value.batch.return_value.commit.assert_called_once()
         first_blob.delete_blob.assert_called_once_with()
         second_blob.delete_blob.assert_called_once_with()
         self.assertFalse(reference.get.return_value.exists)
@@ -247,23 +277,27 @@ class CreateListingTests(SimpleTestCase):
     def test_firestore_confirmation_error_does_not_delete_confirmed_listing_photos(
         self, container, client, get_app
     ):
-        reference = self.reference(client)
+        reference, event_ref = self.references(client)
         reference.id = "listing-ambiguous"
-        reference.create.side_effect = OSError("respuesta perdida")
+        client.return_value.batch.return_value.commit.side_effect = OSError("respuesta perdida")
         reference.get.return_value.exists = True
+        event_ref.get.return_value.exists = True
         blob = self.blob(container)
 
         result = repository.create_listing(UID, values=dict(VALUES), photos=[self.photo()])
 
         self.assertEqual(result, {"id": "listing-ambiguous"})
+        event_ref.get.assert_called_once_with()
+        event_ref.create.assert_not_called()
+        self.schedule.assert_called_once_with("publication_event_listing-ambiguous")
         blob.delete_blob.assert_not_called()
 
     def test_firestore_probe_failure_preserves_photos_for_reconciliation(
         self, container, client, get_app
     ):
-        reference = self.reference(client)
+        reference, _ = self.references(client)
         reference.id = "listing-unknown"
-        reference.create.side_effect = OSError("respuesta perdida")
+        client.return_value.batch.return_value.commit.side_effect = OSError("respuesta perdida")
         reference.get.side_effect = OSError("Firestore sigue caído")
         blob = self.blob(container)
 

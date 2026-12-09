@@ -25,6 +25,8 @@ Colección `listings`, con id generado por Firestore:
 import hashlib
 import json
 import logging
+import threading
+from datetime import timezone
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -95,7 +97,8 @@ def create_listing(uid, *, values, photos) -> dict:
     stored_values.pop("surface")
     container = get_container_client()
     uploaded = []
-    reference = _listings().document()
+    client = firestore.client(app=get_app())
+    reference = client.collection(LISTINGS_COLLECTION).document()
     listing = {
         **stored_values,
         "seller_uid": uid,
@@ -130,11 +133,19 @@ def create_listing(uid, *, values, photos) -> dict:
             _cleanup_uploaded(uploaded)
             raise
 
+    event_id = _publication_event_id(reference.id)
+    event_ref = client.collection(PUBLICATION_EVENTS_COLLECTION).document(event_id)
+    event_payload = _build_publication_event(event_id, reference.id)
+    batch = client.batch()
+    batch.create(reference, listing)
+    batch.create(event_ref, event_payload)
+
     try:
-        reference.create(listing)
+        batch.commit()
     except Exception:
         try:
             snapshot = reference.get()
+            event_snapshot = event_ref.get()
         except Exception as probe_error:
             logger.error(
                 "No se pudo determinar si la publicación %s se guardó (%s); "
@@ -151,9 +162,13 @@ def create_listing(uid, *, values, photos) -> dict:
                 "no se borran sus fotografías.",
                 reference.id,
             )
+            if not event_snapshot.exists:
+                _ensure_publication_event(event_ref, event_id, reference.id)
+            _schedule_publication_event_processing(event_id)
             return {"id": reference.id}
         _cleanup_uploaded(uploaded)
         raise
+    _schedule_publication_event_processing(event_id)
     return {"id": reference.id}
 
 
@@ -1041,6 +1056,326 @@ def get_confirmed_matches(uid, role, *, limit, position=None, listing_id=None):
 
 
 PREFERENCES_COLLECTION = "search_preferences"
+EXPLORATION_ALERTS_COLLECTION = "exploration_alerts"
+PUBLICATION_EVENTS_COLLECTION = "publication_events"
+PUBLICATION_EVENT_BATCH_SIZE = 50
+
+
+def get_exploration_alerts(uid):
+    from .pagination import timestamp
+
+    snap = firestore.client(app=get_app()).collection(EXPLORATION_ALERTS_COLLECTION).document(uid).get()
+    if not snap.exists:
+        return {"enabled": False, "activated_at": None}
+    data = snap.to_dict() or {}
+    enabled = bool(data.get("enabled", False))
+    activated_at = data.get("activated_at") if enabled else None
+    return {
+        "enabled": enabled,
+        "activated_at": timestamp(activated_at) if activated_at is not None else None,
+    }
+
+
+def _commit_timestamp(tx):
+    write_results = getattr(tx, "write_results", None)
+    commit_time = getattr(write_results[0], "update_time", None) if write_results else None
+    if commit_time is None:
+        commit_time = getattr(tx, "commit_time", None)
+    if commit_time is None:
+        return None
+    if hasattr(commit_time, "ToDatetime"):
+        return commit_time.ToDatetime(tzinfo=timezone.utc)
+    return commit_time
+
+
+def set_exploration_alerts(uid, enabled):
+    from .pagination import timestamp
+
+    client = _selection_client()
+    ref = client.collection(EXPLORATION_ALERTS_COLLECTION).document(uid)
+
+    def write(tx):
+        snap = ref.get(transaction=tx)
+        current = snap.to_dict() if snap.exists else {}
+        if enabled:
+            if current.get("enabled") is True and current.get("activated_at") is not None:
+                tx.set(ref, {
+                    "enabled": True,
+                    "activated_at": current["activated_at"],
+                    "updated_at": firestore.SERVER_TIMESTAMP,
+                }, merge=True)
+                return {"enabled": True, "activated_at": current["activated_at"], "tx": tx, "use_commit_time": False}
+            tx.set(ref, {
+                "enabled": True,
+                "activated_at": firestore.SERVER_TIMESTAMP,
+                "updated_at": firestore.SERVER_TIMESTAMP,
+            })
+            return {"enabled": True, "activated_at": None, "tx": tx, "use_commit_time": True}
+        tx.set(ref, {
+            "enabled": False,
+            "activated_at": None,
+            "updated_at": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+        return {"enabled": False, "activated_at": None, "tx": tx, "use_commit_time": False}
+
+    result = _run_selection_transaction(client, write)
+    if not result["enabled"]:
+        return {"enabled": False, "activated_at": None}
+    activated_at = _commit_timestamp(result["tx"]) if result.get("use_commit_time") else result["activated_at"]
+    return {
+        "enabled": True,
+        "activated_at": timestamp(activated_at) if activated_at is not None else None,
+    }
+
+
+def get_explorer_listing(buyer_uid, listing_id):
+    """Consulta individual en explorador (US13.5), sin escrituras."""
+    from properties.preferences import matches_preferences
+    from properties.serialization import listing_item, published_listing
+
+    client = firestore.client(app=get_app())
+    snap = client.collection(LISTINGS_COLLECTION).document(listing_id).get()
+    if not snap.exists:
+        return None
+    data = snap.to_dict()
+    if not published_listing(data) or listing_availability(data) != "ACTIVE":
+        return None
+    decision_snap = client.collection(SWIPES_COLLECTION).document(decision_key(buyer_uid, listing_id)).get()
+    if decision_snap.exists:
+        return None
+    preferences = get_search_preferences(buyer_uid)
+    if not matches_preferences(data, preferences):
+        return None
+    return listing_item(listing_id, data)
+
+
+def _publication_event_id(listing_id):
+    return f"publication_event_{listing_id}"
+
+
+def _build_publication_event(event_id, listing_id):
+    return {
+        "event_id": event_id,
+        "type": "PROPERTY_PUBLISHED",
+        "inmueble_id": listing_id,
+        "published_at": firestore.SERVER_TIMESTAMP,
+        "processed": False,
+        "attempts": 0,
+        "last_cursor_uid": None,
+        "created_at": firestore.SERVER_TIMESTAMP,
+        "updated_at": firestore.SERVER_TIMESTAMP,
+    }
+
+
+def _ensure_publication_event(event_ref, event_id, listing_id):
+    from google.api_core.exceptions import AlreadyExists
+
+    try:
+        event_ref.create(_build_publication_event(event_id, listing_id))
+    except AlreadyExists:
+        pass
+    except Exception as error:
+        logger.error("No se pudo registrar el evento de publicación %s (%s).", listing_id, type(error).__name__)
+
+
+def _schedule_publication_event_processing(event_id):
+    """Despacha el procesamiento asíncrono en segundo plano sin bloquear la petición HTTP."""
+    def run():
+        try:
+            process_publication_events(limit=1, event_id=event_id)
+        except Exception as error:
+            logger.warning("Procesamiento diferido de avisos para %s (%s).", event_id, type(error).__name__)
+
+    worker = threading.Thread(target=run, name=f"pub-event-{event_id}", daemon=True)
+    worker.start()
+
+
+def _deliver_property_match_notice(client, buyer_uid, listing_id, event_ref, event_id, published_at):
+    from properties.preferences import fingerprint, matches_preferences, validate_preferences
+    from properties.serialization import published_listing
+
+    result_ref = event_ref.collection("results").document(buyer_uid)
+    notif_id = "property-match-" + decision_key(buyer_uid, listing_id)
+    notif_ref = client.collection(NOTIFICATIONS_COLLECTION).document(notif_id)
+    listing_ref = client.collection(LISTINGS_COLLECTION).document(listing_id)
+    alert_ref = client.collection(EXPLORATION_ALERTS_COLLECTION).document(buyer_uid)
+    user_ref = client.collection(USERS_COLLECTION).document(buyer_uid)
+    swipe_ref = client.collection(SWIPES_COLLECTION).document(decision_key(buyer_uid, listing_id))
+    pref_ref = client.collection(PREFERENCES_COLLECTION).document(buyer_uid)
+
+    def _record_skip(tx, reason):
+        tx.create(result_ref, {
+            "outcome": "SKIPPED",
+            "reason": reason,
+            "recorded_at": firestore.SERVER_TIMESTAMP,
+        })
+        return False
+
+    def write(tx):
+        # Todas las lecturas antes de cualquier escritura en la transacción.
+        result_snap = result_ref.get(transaction=tx)
+        if result_snap.exists:
+            return False
+        notif_snap = notif_ref.get(transaction=tx)
+        listing_snap = listing_ref.get(transaction=tx)
+        alert_snap = alert_ref.get(transaction=tx)
+        user_snap = user_ref.get(transaction=tx)
+        swipe_snap = swipe_ref.get(transaction=tx)
+        pref_snap = pref_ref.get(transaction=tx)
+
+        if notif_snap.exists:
+            tx.create(result_ref, {
+                "outcome": "NOTIFIED",
+                "notification_id": notif_id,
+                "recorded_at": firestore.SERVER_TIMESTAMP,
+            })
+            return False
+
+        listing = listing_snap.to_dict() if listing_snap.exists else None
+        if not listing or not published_listing(listing) or listing_availability(listing) != "ACTIVE":
+            return _record_skip(tx, "LISTING_INACTIVE")
+
+        alert = alert_snap.to_dict() if alert_snap.exists else {}
+        activated_at = alert.get("activated_at")
+        if (
+            not alert_snap.exists
+            or alert.get("enabled") is not True
+            or activated_at is None
+            or published_at is None
+            or activated_at >= published_at
+        ):
+            return _record_skip(tx, "ALERTS_INACTIVE_OR_RETROACTIVE")
+
+        if not user_snap.exists or (user_snap.to_dict() or {}).get("role") != "BUYER":
+            return _record_skip(tx, "NOT_BUYER")
+
+        if swipe_snap.exists:
+            return _record_skip(tx, "ALREADY_DECIDED")
+
+        preferences, errors = validate_preferences(pref_snap.to_dict() if pref_snap.exists else {})
+        if errors or not matches_preferences(listing, preferences):
+            return _record_skip(tx, "PREFERENCES_MISMATCH")
+
+        pref_version = fingerprint(preferences)
+        tx.create(notif_ref, {
+            "recipient_uid": buyer_uid,
+            "type": "PROPERTY_MATCH",
+            "listing_id": listing_id,
+            "listing_title": listing["title"],
+            "message": f"Se ha publicado una vivienda que coincide con tus preferencias: {listing['title']}.",
+            "preferences_version": pref_version,
+            "event_id": event_id,
+            "created_at": firestore.SERVER_TIMESTAMP,
+        })
+        tx.create(result_ref, {
+            "outcome": "NOTIFIED",
+            "notification_id": notif_id,
+            "preferences_version": pref_version,
+            "recorded_at": firestore.SERVER_TIMESTAMP,
+        })
+        return True
+
+    return bool(_run_selection_transaction(client, write))
+
+
+def process_publication_events(*, limit=100, batch_size=PUBLICATION_EVENT_BATCH_SIZE, event_id=None, max_batches=None):
+    """Procesa eventos PROPERTY_PUBLISHED en lotes reintentables sin duplicar avisos."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    from properties.serialization import published_listing
+
+    client = _selection_client()
+    if event_id is not None:
+        snaps = [client.collection(PUBLICATION_EVENTS_COLLECTION).document(event_id).get()]
+        snapshots = [s for s in snaps if s.exists and not (s.to_dict() or {}).get("processed")]
+    else:
+        query = client.collection(PUBLICATION_EVENTS_COLLECTION).where(
+            filter=FieldFilter("processed", "==", False)
+        )
+        snapshots = list(query.limit(limit).stream())
+
+    processed_events = 0
+    for event_snap in snapshots:
+        event_ref = event_snap.reference
+        event = event_snap.to_dict() or {}
+        if event.get("processed"):
+            continue
+        listing_id = event.get("inmueble_id")
+        published_at = event.get("published_at") or event.get("created_at")
+        try:
+            listing_snap = client.collection(LISTINGS_COLLECTION).document(listing_id).get() if listing_id else None
+            listing = listing_snap.to_dict() if listing_snap and listing_snap.exists else None
+            if not listing or not published_listing(listing) or listing_availability(listing) != "ACTIVE":
+                def mark_inactive(tx):
+                    cur = event_ref.get(transaction=tx)
+                    if cur.exists and not (cur.to_dict() or {}).get("processed"):
+                        tx.update(event_ref, {
+                            "processed": True,
+                            "processed_at": firestore.SERVER_TIMESTAMP,
+                            "updated_at": firestore.SERVER_TIMESTAMP,
+                        })
+                        return True
+                    return False
+                if _run_selection_transaction(client, mark_inactive):
+                    processed_events += 1
+                continue
+
+            batches_done = 0
+            last_cursor = event.get("last_cursor_uid")
+            alerts_col = client.collection(EXPLORATION_ALERTS_COLLECTION)
+            while max_batches is None or batches_done < max_batches:
+                q = alerts_col.where(filter=FieldFilter("enabled", "==", True)).order_by("__name__")
+                if last_cursor is not None:
+                    q = q.start_after({"__name__": alerts_col.document(last_cursor)})
+                batch_snaps = list(q.limit(batch_size).stream())
+                for alert_snap in batch_snaps:
+                    _deliver_property_match_notice(
+                        client, alert_snap.id, listing_id, event_ref,
+                        event.get("event_id", event_snap.id), published_at,
+                    )
+                done_all = len(batch_snaps) < batch_size
+                next_cursor = batch_snaps[-1].id if batch_snaps else last_cursor
+
+                def advance(tx):
+                    cur = event_ref.get(transaction=tx)
+                    if not cur.exists:
+                        return False, True, None
+                    cur_data = cur.to_dict() or {}
+                    if cur_data.get("processed"):
+                        return False, True, cur_data.get("last_cursor_uid")
+                    persisted_cursor = cur_data.get("last_cursor_uid")
+                    if persisted_cursor != last_cursor:
+                        return False, False, persisted_cursor
+                    updates = {
+                        "last_cursor_uid": next_cursor,
+                        "updated_at": firestore.SERVER_TIMESTAMP,
+                    }
+                    if done_all:
+                        updates["processed"] = True
+                        updates["processed_at"] = firestore.SERVER_TIMESTAMP
+                    tx.update(event_ref, updates)
+                    return True, done_all, next_cursor
+
+                advanced, is_processed, persisted_cursor = _run_selection_transaction(client, advance)
+                if advanced and is_processed:
+                    processed_events += 1
+                if is_processed:
+                    break
+                last_cursor = persisted_cursor if not advanced else next_cursor
+                batches_done += 1
+                if done_all or not batch_snaps:
+                    break
+        except Exception as error:
+            try:
+                cur_attempts = int((event_ref.get().to_dict() or {}).get("attempts", 0))
+                event_ref.update({
+                    "attempts": cur_attempts + 1,
+                    "last_error": type(error).__name__,
+                    "updated_at": firestore.SERVER_TIMESTAMP,
+                })
+            except Exception:
+                pass
+            logger.warning("Falló el procesamiento del evento %s (%s).", event_snap.id, type(error).__name__)
+    return processed_events
 
 
 def get_search_preferences(uid):
