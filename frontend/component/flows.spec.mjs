@@ -227,8 +227,8 @@ component('US 10.8 recorrido vendedor-comprador persiste, filtra y comunica esta
   assert.equal(await tab.evaluate(() => document.querySelector('.seller-properties__card img').getAttribute('src')),
     'data:image/png;base64,iVBORw0KGgo=')
   await tab.keyboardClick('Pausar')
-  await tab.text('Inmueble pausado.')
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Pausado')), true)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble pausado.')), false)
   assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [['home', 'pausar', 2]])
 
   await tab.evaluate(() => window.qa.mount('Journey', {
@@ -241,7 +241,8 @@ component('US 10.8 recorrido vendedor-comprador persiste, filtra y comunica esta
   }))
   await tab.text('Estado: Pausado')
   await tab.click('Reactivar')
-  await tab.text('Inmueble reactivado.')
+  await tab.text('Estado: Activo')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble reactivado.')), false)
 
   await tab.evaluate(() => window.qa.mount('Journey', {
     path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-new', replies: window.qa.replies,
@@ -281,8 +282,8 @@ component('US 10.8 recorrido vendedor-comprador persiste, filtra y comunica esta
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Activo')), true)
   await tab.evaluate(() => { window.qa.confirmResult = true })
   await tab.click('Retirar')
-  await tab.text('Inmueble retirado; su historial se conserva.')
   await tab.text('Estado: Cerrado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble retirado; su historial se conserva.')), false)
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Retirado por el propietario')), true)
 
   await tab.evaluate(() => window.qa.mount('Journey', {
@@ -462,7 +463,7 @@ component('US 10.3 operación en curso, error y actualización', 'SellerProperti
   await tab.text('El anuncio ha cambiado')
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble pausado.')), false)
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Activo')), true)
-  await tab.click('Actualizar lista')
+  await tab.click('Actualizar lista de inmuebles')
   await tab.text('Estado: Pausado')
   assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [['home', 'pausar', 2]])
 })
@@ -633,13 +634,19 @@ component('US 5.9 candidaturas paginadas y conflicto con actualización fallida'
   },
 }, async (tab) => {
   await tab.text('Cargando pendientes…')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Cargando propuestas…')), false)
+  assert.equal(await tab.evaluate(() => document.querySelector('#seller-panel-pending h2')), null)
   await release(tab, 'load')
   await tab.text('Ana')
+  assert.equal(await tab.evaluate(() => document.querySelector('#seller-tab-confirmed').textContent.trim()), 'Confirmados')
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('#seller-panel-pending .seller-matches__actions .icon-heart').length), 1)
+  assert.equal(await tab.evaluate(() => [...document.querySelectorAll('#seller-panel-pending .seller-matches__actions button')]
+    .some((button) => button.textContent.includes('✕'))), true)
   assert.equal(await tab.evaluate(() => (
     [...document.querySelectorAll('nav.dashboard-header__navigation a')]
       .some((link) => link.textContent.trim() === 'Candidatos y matches')
   )), false)
-  assert.equal(await tab.evaluate(() => document.querySelector('#seller-panel-pending').innerText.includes('Pendientes')), true)
+  assert.equal(await tab.evaluate(() => document.querySelector('#seller-tab-pending').textContent.trim()), 'Pendientes')
   assert.equal(await tab.evaluate(() => document.querySelector('#seller-panel-pending').innerText.includes('Piso de prueba')), false)
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Sin propuesta de selección.')), false)
   await tab.click('Cargar más')
@@ -738,6 +745,46 @@ component('US 8.6 integración de filtros con el explorador durante guardado y r
   assert.equal(await disabled(tab, 'button[aria-label="Me interesa"]'), false)
 })
 
+component('US 13.5 abrir una vivienda muestra su ficha y el perfil del vendedor', 'App', {
+  path: '/comprador/inicio',
+  role: 'BUYER',
+  replies: {
+    exploreProperties: [success(page([{ ...home, seller_id: 'seller-uid' }]))],
+    getExplorerListingDetail: [success({ ...home, seller_id: 'seller-uid' })],
+    getPresentation: [success({
+      id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: 'Perfil del vendedor', photo_url: null,
+    })],
+  },
+}, async (tab) => {
+  await tab.click(home.title, '.buyer-swipe-card')
+  await tab.text('Calle Mayor 1')
+  await waitFor(async () => await tab.evaluate(() => location.pathname === '/inmuebles/home'),
+    'ficha de la vivienda abierta')
+  assert.deepEqual((await calls(tab, 'getExplorerListingDetail')).map(([id]) => id), ['home'])
+  assert.equal(await tab.evaluate(() => document.querySelector('.presentation-profile-identity .profile-portrait[aria-hidden="true"]') !== null), true)
+  await tab.click('Vendedora QA')
+  await tab.text('Perfil del vendedor')
+  assert.equal(await hasButton(tab, 'Ver presentación'), false)
+})
+
+component('US 13.6 las notificaciones nuevas aparecen sin recargar la página', 'App', {
+  path: '/notificaciones',
+  role: 'BUYER',
+  replies: {
+    getNotifications: [
+      success(page([])),
+      success(page([{
+        id: 'new-notification', type: 'MESSAGE', message: 'Tienes un mensaje nuevo.', created_at: stamp,
+      }])),
+    ],
+  },
+}, async (tab) => {
+  await tab.text('Todavía no tienes notificaciones.')
+  await tab.text('Tienes un mensaje nuevo.')
+  assert.equal(await tab.evaluate(() => location.pathname), '/notificaciones')
+  assert.equal((await calls(tab, 'getNotifications')).length, 2)
+})
+
 component('US 9.7 conflicto de exclusividad bloquea todos los matches de la vivienda', 'SellerMatchesPage', {
   role: 'SELLER',
   replies: {
@@ -748,7 +795,8 @@ component('US 9.7 conflicto de exclusividad bloquea todos los matches de la vivi
     createProposal: [{ ...error(409, 'Ya existe una propuesta pendiente.'), hold: 'send' }],
   },
 }, async (tab) => {
-  await tab.click('Matches confirmados')
+  assert.equal(await tab.evaluate(() => document.querySelector('#seller-panel-confirmed h2')), null)
+  await tab.click('Confirmados')
   await tab.click('Proponer selección: Ana, Piso de prueba')
   await tab.text('Enviando propuesta…')
   assert.equal(await disabled(tab, '#seller-panel-confirmed li:nth-child(2) button[aria-label^="Proponer selección"]'), true)

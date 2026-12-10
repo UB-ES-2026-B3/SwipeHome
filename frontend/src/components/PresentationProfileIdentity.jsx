@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { getPresentation, getPresentationPhoto } from '../api/presentation'
 import { useAuth } from '../hooks/useAuth'
 import { ProfilePortrait } from './ProfilePortrait'
@@ -9,30 +10,17 @@ function errorText(data) {
   return data?.error?.message || data?.error || 'No se pudo cargar la presentación. Inténtalo de nuevo.'
 }
 
-export function PresentationProfileButton({ uid, name = 'esta persona' }) {
-  const [open, setOpen] = useState(false)
-
-  if (!uid) return null
-  return (
-    <>
-      <button type="button" className="btn btn--ghost uniform-action"
-        aria-label={`Ver presentación de ${name}`} onClick={() => setOpen(true)}>
-        Ver presentación
-      </button>
-      {open && <PresentationProfileDialog uid={uid} onClose={() => setOpen(false)} />}
-    </>
-  )
-}
-
-function PresentationProfileDialog({ uid, onClose }) {
+export function PresentationProfileIdentity({ uid, name = 'esta persona' }) {
   const { expireSession } = useAuth()
+  const [open, setOpen] = useState(false)
   const [profile, setProfile] = useState(null)
   const [photo, setPhoto] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(Boolean(uid))
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
+    if (!uid) return undefined
     const controller = new AbortController()
     let photoUrl = null
 
@@ -77,6 +65,35 @@ function PresentationProfileDialog({ uid, onClose }) {
     }
   }, [expireSession, uid, attempt])
 
+  const displayName = profile?.name || name
+
+  return (
+    <>
+      <span className="presentation-profile-identity">
+        <ProfilePortrait src={photo} name={displayName} decorative />
+        {uid
+          ? <button type="button" className="presentation-profile-identity__name"
+            aria-label={`Ver presentación de ${displayName}`} onClick={() => setOpen(true)}>
+            {displayName}
+          </button>
+          : <span className="presentation-profile-identity__name">{displayName}</span>}
+      </span>
+      {open && createPortal(
+        <PresentationProfileDialog
+          profile={profile}
+          photo={photo}
+          loading={loading}
+          error={error}
+          onRetry={() => setAttempt((value) => value + 1)}
+          onClose={() => setOpen(false)}
+        />,
+        document.body,
+      )}
+    </>
+  )
+}
+
+function PresentationProfileDialog({ profile, photo, loading, error, onRetry, onClose }) {
   useEffect(() => {
     function closeOnEscape(event) {
       if (event.key === 'Escape') onClose()
@@ -97,9 +114,7 @@ function PresentationProfileDialog({ uid, onClose }) {
         {error && (
           <div className="property-explorer__message property-explorer__message--error" role="alert">
             <p>{error}</p>
-            <button type="button" className="btn btn--ghost" onClick={() => setAttempt((value) => value + 1)}>
-              Reintentar
-            </button>
+            <button type="button" className="btn btn--ghost" onClick={onRetry}>Reintentar</button>
           </div>
         )}
         {!loading && profile && !error && (

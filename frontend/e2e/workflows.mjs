@@ -60,7 +60,7 @@ async function matches() {
   await seller.click('Me interesa: Cuenta buyer, Piso para confirmar')
   await waitFor(() => seller.evaluate(() =>
     [...document.querySelectorAll('#seller-panel-confirmed:not([hidden]) li h3')]
-      .some((candidate) => candidate.textContent === 'Cuenta buyer')), 'comprador en Matches confirmados')
+      .some((candidate) => candidate.textContent === 'Cuenta buyer')), 'comprador en Confirmados')
   await open(buyer, buyerPath)
   await buyer.text('Piso para confirmar')
   await open(other, buyerPath)
@@ -118,11 +118,11 @@ async function independent() {
   const other = await account('other')
   await open(seller, sellerPath)
   await selectHome(seller, 'Piso luminoso')
-  await seller.click('Matches confirmados')
+  await seller.click('Confirmados')
   await seller.click('Proponer selección: Cuenta buyer, Piso luminoso')
   await seller.text('Propuesta enviada.')
   await selectHome(seller, 'Piso todavía disponible')
-  await seller.click('Matches confirmados')
+  await seller.click('Confirmados')
   await seller.click('Proponer selección: Cuenta other, Piso todavía disponible')
   await seller.text('Pendiente')
 

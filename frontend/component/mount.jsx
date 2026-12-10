@@ -73,6 +73,12 @@ window.qa = {
   async call(name, args) {
     this.calls.push({ name, args })
     let response = this.replies[name]?.shift()
+    if (!response && name === 'getPresentation') {
+      response = {
+        status: 200,
+        data: { id: args[0], name: 'Usuario de prueba', role: 'BUYER', bio: '', photo_url: null },
+      }
+    }
     if (!response) {
       this.unexpected.push(name)
       throw new Error(`Sin respuesta configurada para ${name}`)

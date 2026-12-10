@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getConversations } from '../api/conversations'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { RefreshButton } from '../components/RefreshButton'
 import { useAuth } from '../hooks/useAuth'
+import { useVisiblePolling } from '../hooks/useVisiblePolling'
 
 const conversationDate = new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -20,7 +22,7 @@ export function ConversationsPage() {
   const request = useRef(null)
   const cursorToLoad = useRef(null)
 
-  const load = useCallback((cursor = null) => {
+  const load = useCallback((cursor = null, quiet = false) => {
     if (request.current) return
     cursorToLoad.current = cursor
     const controller = new AbortController()
@@ -37,7 +39,7 @@ export function ConversationsPage() {
           return
         }
         setItems((current) => {
-          const byId = new Map((cursor ? current : []).map((item) => [item.id, item]))
+          const byId = new Map((cursor || quiet ? current : []).map((item) => [item.id, item]))
           data.items.forEach((item) => byId.set(item.id, item))
           return [...byId.values()].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
         })
@@ -63,6 +65,8 @@ export function ConversationsPage() {
     }
   }, [load])
 
+  useVisiblePolling(() => load(null, true))
+
   function retry() {
     setLoading(true)
     setError('')
@@ -80,7 +84,7 @@ export function ConversationsPage() {
         </Link>
         <div className="conversations__heading">
           <h1 className="home-page__title">Mensajes</h1>
-          <button type="button" className="btn btn--ghost" disabled={loading} onClick={retry}>Actualizar</button>
+          <RefreshButton label="Actualizar mensajes" disabled={loading} onClick={retry} />
         </div>
         {items.length > 0 && (
           <ul className="conversations__list" role="list">

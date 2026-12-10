@@ -1,6 +1,7 @@
 const call = (name) => (...args) => window.qa.call(name, args)
 
 export const exploreProperties = call('exploreProperties')
+export const getExplorerListingDetail = call('getExplorerListingDetail')
 export const decideProperty = call('decideProperty')
 export const getConfirmedMatches = call('getConfirmedMatches')
 export const openConversation = call('openConversation')
