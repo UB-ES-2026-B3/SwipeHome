@@ -751,7 +751,7 @@ component('US 9.7 conflicto de exclusividad bloquea todos los matches de la vivi
   await tab.click('Matches confirmados')
   await tab.click('Proponer selección: Ana, Piso de prueba')
   await tab.text('Enviando propuesta…')
-  assert.equal(await disabled(tab, '#seller-panel-confirmed li:nth-child(2) button'), true)
+  assert.equal(await disabled(tab, '#seller-panel-confirmed li:nth-child(2) button[aria-label^="Proponer selección"]'), true)
   const [[listingId, buyerId, key]] = await calls(tab, 'createProposal')
   assert.equal(listingId, 'home')
   assert.equal(buyerId, 'first')
