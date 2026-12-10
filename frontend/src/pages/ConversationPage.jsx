@@ -41,6 +41,8 @@ export function ConversationPage() {
   const messageList = useRef(null)
   const receivedSequence = useRef(0)
   const pollRequest = useRef(false)
+  const olderRequest = useRef(null)
+  const sendRequest = useRef(null)
   const scrollToBottom = useRef(false)
   const scrollAdjustment = useRef(null)
   const activeSend = useRef(false)
@@ -90,6 +92,11 @@ export function ConversationPage() {
     queueMicrotask(() => loadInitial(controller.signal))
     return () => controller.abort()
   }, [loadInitial, refreshVersion])
+
+  useEffect(() => () => {
+    olderRequest.current?.abort()
+    sendRequest.current?.abort()
+  }, [conversationId])
 
   const pollMessages = useCallback(async (signal) => {
     if (pollRequest.current || document.visibilityState !== 'visible') return
@@ -166,13 +173,17 @@ export function ConversationPage() {
     if (loadingOlder || nextBefore == null) return
     setLoadingOlder(true)
     setOlderError('')
+    const controller = new AbortController()
+    olderRequest.current = controller
     const container = messageList.current
     if (container) scrollAdjustment.current = { scrollHeight: container.scrollHeight, scrollTop: container.scrollTop }
     try {
       const { ok, status, data } = await getConversationMessages(conversationId, {
         before: nextBefore,
         limit: MESSAGE_LIMIT,
+        signal: controller.signal,
       })
+      if (controller.signal.aborted) return
       if (status === 401) {
         await expireSession()
         return
@@ -186,10 +197,15 @@ export function ConversationPage() {
       setNextBefore(data.next_before ?? null)
       setOlderError('')
     } catch {
-      scrollAdjustment.current = null
-      setOlderError('No hay conexión con el servidor.')
+      if (!controller.signal.aborted) {
+        scrollAdjustment.current = null
+        setOlderError('No hay conexión con el servidor.')
+      }
     } finally {
-      setLoadingOlder(false)
+      if (olderRequest.current === controller) {
+        olderRequest.current = null
+        if (!controller.signal.aborted) setLoadingOlder(false)
+      }
     }
   }
 
@@ -207,6 +223,8 @@ export function ConversationPage() {
     setSending(true)
     setSendError('')
     setPendingSend(request)
+    const controller = new AbortController()
+    sendRequest.current = controller
     const optimisticMessage = {
       id: request.local_id,
       client_message_id: request.client_message_id,
@@ -227,10 +245,10 @@ export function ConversationPage() {
       const { ok, status, data } = await sendConversationMessage(conversationId, {
         client_message_id: request.client_message_id,
         content: request.content,
-      })
+      }, controller.signal)
+      if (controller.signal.aborted) return
       if (status === 401) {
         await expireSession()
-        setSendError('Tu sesión ha caducado. Inicia sesión de nuevo.')
         return
       }
       if (!ok || !data?.id) {
@@ -254,13 +272,18 @@ export function ConversationPage() {
       setSendError('')
       setContent((current) => current === request.content ? '' : current)
     } catch {
-      setSendError('No hay conexión con el servidor. Puedes reintentarlo.')
-      setMessages((current) => current.map((message) => (
-        message.id === request.local_id ? { ...message, pending: false, failed: true } : message
-      )))
+      if (!controller.signal.aborted) {
+        setSendError('No hay conexión con el servidor. Puedes reintentarlo.')
+        setMessages((current) => current.map((message) => (
+          message.id === request.local_id ? { ...message, pending: false, failed: true } : message
+        )))
+      }
     } finally {
-      activeSend.current = false
-      setSending(false)
+      if (sendRequest.current === controller) {
+        sendRequest.current = null
+        activeSend.current = false
+        if (!controller.signal.aborted) setSending(false)
+      }
     }
   }
 
@@ -316,7 +339,7 @@ export function ConversationPage() {
                 </>
               )}
               {messages.length === 0 && <p className="conversation__empty">Sin mensajes todavía</p>}
-              <ol className="conversation__messages">
+              <ol className="conversation__messages" aria-live="polite" aria-relevant="additions text">
                 {messages.map((message) => {
                   const mine = message.sender?.id === user?.uid
                   const date = message.created_at && new Date(message.created_at)
@@ -331,6 +354,7 @@ export function ConversationPage() {
                         {time}
                         {message.pending && ' · Enviando…'}
                         {message.failed && ' · No enviado'}
+                        {!message.pending && !message.failed && ' · Confirmado'}
                       </span>
                     </li>
                   )

@@ -547,7 +547,11 @@ sin tocar procesos ajenos. No se usaron servicios de producción.
 
 ---
 
-# Revisión técnica de US10.4–US10.6 — 23 de noviembre de 2026
+# Revisión técnica histórica de US10.4–US10.6 — 23 de noviembre de 2026
+
+> Esta revisión describe el estado previo a US10.7. Su veredicto y riesgos no
+> son el resultado vigente; la evidencia actual por CA está al final de este
+> documento.
 
 ## Veredicto
 
@@ -671,4 +675,242 @@ La suite contiene 10 casos directos de gestión y 17 de selección definitiva. C
 4. **P2:** validar el origen de referencias antiguas y ligar respuesta/versiones a la operación confirmada. Probar fotos ajenas, la última válida y orden en ambos formatos admitidos.
 5. **Verificación de integración:** probar retirada manual contra nuevo interés, aviso por lotes con destinatarios solapados y fallo/reanudación, y reactivación conservando filtros y LIKE/PASS. Existe comando `manage.py process_selection_notifications --limit 100` para recuperación de avisos, documentado en US9. No se verificó su programación operativa ni el despliegue efectivo de índices, reglas o configuración Azure. Son comprobaciones externas pendientes, no evidencia de un defecto en la entrega transaccional local.
 
-**Recomendación opcional.** El listado filtra propietarios en Django después de recorrer la colección entera (R:1222–1229). Llevar ese filtro a Firestore reduciría lecturas y coste conforme crezca el número de publicaciones. La respuesta actual se limita al propietario y el filtrado en servidor no constituye por sí mismo una exposición de otros anuncios.
+**Recomendación opcional histórica.** El listado filtra propietarios en Django después de recorrer la colección entera (R:1222–1229). Llevar ese filtro a Firestore reduciría lecturas y coste conforme crezca el número de publicaciones. La respuesta actual se limita al propietario y el filtrado en servidor no constituye por sí mismo una exposición de otros anuncios.
+
+---
+
+# US10.7 — Verificación de APIs, permisos y gestión de archivos
+
+## Cambios realizados
+
+- Se asegura la limpieza de subidas previas si falla la obtención de un blob
+  posterior.
+- Las fotos retiradas quedan registradas para limpieza en la misma transacción
+  que actualiza el anuncio. El procesador comprueba que no sigan referenciadas y
+  permite reintentar borrados fallidos.
+- La respuesta de edición conserva la versión y los campos escritos por esa
+  operación, sin releer una escritura concurrente posterior.
+- Se añadieron pruebas con carreras de hilos y fallos de subida/commit inyectados.
+
+## Trazabilidad CA
+
+| CA | Prueba y método | Resultado |
+|---|---|---|
+| CA-01 | `test_ca01_my_listings_query_isolation_and_actions`: listado, disponibilidad, detalle y aislamiento consultando Firestore Emulator. | **Pasa con mocks/emulador.** Perfil/token simulados; Firestore local. |
+| CA-02 | `test_ca02_ca03_edit_listing_data_and_photos`: todos los campos editables con valores válidos, PATCH y relectura Firestore; `test_patch_rejects_invalid_values_for_every_editable_field` valida cada campo inválido y comprueba 400 sin escritura. | **Pasa con mocks/emulador.** No se probó la UI. |
+| CA-03 | `test_ca02_ca03_edit_listing_data_and_photos`, `test_ca09_multipart_photo_edition_and_cleanup`, `test_invalid_multipart_photo_preserves_existing_listing`, `test_edit_http_saves_interleaved_photos` y E2E Azurite: orden persistido, conservación, retirada, alta multipart y rechazo de foto inválida/sin fotos. | **Pasa con Azure mock y Azurite local.** No hubo acceso a Azure real. |
+| CA-04 | `test_ca04_pause_and_reactivate`: ACTIVE/PAUSED, explorador, filtro de ciudad, decisión previa PASS, tarjeta pausada, reintentos y versión antigua tras otra transición. | **Pasa con mocks/emulador.** No se verificó un navegador ni dispositivo real. |
+| CA-05 | `test_ca05_withdraw_listing_and_notifications`: retirada desde anuncio con matches, historial conservado, tarjeta antigua rechazada y exactamente dos avisos tras reintento. | **Pasa con mocks/emulador.** Avisos comprobados en Firestore, no entregados a un cliente externo. |
+| CA-06 | `test_ca06_pending_selection_proposal_blocks_edition_and_availability` y `test_selection_acceptance_races_safely_with_edit_and_withdrawal`: propuesta pendiente/aceptada; aceptación, edición y retirada concurrentes; verifica estado y relaciones finales. | **Pasa con mocks/emulador.** Carrera simultánea en hilos locales. |
+| CA-07 | `test_ca01_my_listings_query_isolation_and_actions`: otra cuenta SELLER obtiene 404 al consultar y editar. | **Pasa con mocks/emulador.** Bearer/perfil simulado; propiedad real en Firestore Emulator. |
+| CA-08 | `test_patch_rejects_invalid_values_for_every_editable_field`, `test_transition_rejects_non_positive_and_non_integer_versions`, `test_concurrent_edits_with_same_version_do_not_overwrite_silently`, `test_edit_response_keeps_its_version_if_a_later_edit_commits`: validación, dos transacciones simultáneas con v1 y respuesta vinculada a su escritura. | **Pasa con mocks/emulador.** Un PATCH confirma; el otro obtiene conflicto y el estado final conserva solo el cambio ganador. |
+| CA-09 | `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload`, `test_uncertain_commit_keeps_uploaded_photo_if_firestore_references_it`, `test_removed_photo_cleanup_is_durable_and_retryable` y E2E Azurite: rollback, fallo de Blob, respuesta incierta, reintento y borrado efectivo. | **Pasa con Azure mock y Azurite local.** No se simuló corte de red a Firestore, terminación abrupta ni Azure real. |
+
+## Ejecución y límites
+
+- Comando completo solicitado, desde `backend/`:
+  `npx.cmd --yes --package firebase-tools@15.34.1 firebase emulators:exec --project demo-swipehome-us4 --only auth,firestore --config tests/firebase.json ".venv\Scripts\python.exe -B manage.py test accounts properties --verbosity 2"`
+- Ejecución inicial de US10.7, anterior a las pruebas nuevas de US10.8:
+  **280 tests correctos, 0 omitidos**. El resultado final post-corrección se
+  resume en la sección US10.8.
+- `manage.py check` y `git diff --check` correctos al registrar US10.7.
+- Auth y Firestore se ejecutan localmente; las pruebas backend de gestión usan
+  Azure Blob mock, y sus colecciones usan prefijos aleatorios. No se usaron
+  credenciales ni servicios de producción.
+- US10.8 añadió pruebas de frontend, documentadas a continuación. Azure real,
+  despliegue, entrega externa de avisos, corte de red y caída abrupta del proceso
+  no se verificaron. `npm audit` no se ejecutó ni se modificaron dependencias.
+
+---
+
+# US10.8 — Recorrido completo de gestión de inmuebles
+
+## Cambios realizados
+
+- Se añadieron flujos compuestos de componentes para login/registro y rutas por
+  rol, más E2E de autenticación y gestión en Chromium.
+- El E2E de gestión usa Auth/Firestore Emulator y Azurite locales para probar
+  edición, fotografías, pausa/reactivación, filtros, propuesta, retirada,
+  aviso, historial y rechazo de interés desde una tarjeta antigua.
+- Se actualizó el runner oficial para incluir los nuevos E2E en la suite
+  predeterminada y el selector US10.8. CI ya ejecuta `qa.run`.
+- Se ajustaron únicamente pruebas/harnesses y documentación; no se cambió código
+  de producción ni dependencias.
+
+## Trazabilidad CA
+
+| CA | Prueba y método | Resultado y límite |
+|---|---|---|
+| CA-01 | Flujo de componentes «US10.8 recorrido vendedor-comprador persiste, filtra y comunica estados» y E2E `test_seller_edits_photos_and_coordinates_lifecycle_with_buyers`; backend `test_ca01_my_listings_query_isolation_and_actions`. | **Pasa con mocks/emulador.** Listado y estados visibles; aislamiento backend con Firestore Emulator y autenticación de pruebas simulada. |
+| CA-02 | Edición/reconsulta en flujo de componentes; E2E con Chromium; backend `test_ca02_ca03_edit_listing_data_and_photos`. | **Pasa con mocks/emulador.** UI usa transporte fixture; la persistencia de datos se verifica en Firestore Emulator, no desde una sesión web real conectada al backend. |
+| CA-03 | Flujos de alta/orden/retiro de fotos; `test_ca02_ca03_edit_listing_data_and_photos`, `test_edit_http_saves_interleaved_photos`, `test_invalid_multipart_photo_preserves_existing_listing` y E2E Azurite. | **Pasa con mocks/Azurite local:** E2E comprueba que el blob retirado está ausente. Azure real no probado. |
+| CA-04 | E2E pausa/reactivación y filtros; `test_ca04_pause_and_reactivate` cubre estados, filtros y decisión previa. | **Pasa con mocks/emulador.** La elegibilidad se prueba en Firestore Emulator; no se usó Firebase de producción ni dispositivo físico. |
+| CA-05 | E2E cancela/confirmar retirada, historial y aviso; `test_ca05_withdraw_listing_and_notifications` verifica historial, idempotencia y ausencia de avisos duplicados. | **Pasa con mocks/emulador.** El aviso UI usa fixture; persistencia backend en Firestore Emulator, sin entrega externa. |
+| CA-06 | E2E verifica bloqueo por propuesta pendiente; `test_ca06_pending_selection_proposal_blocks_edition_and_availability` y `test_selection_acceptance_races_safely_with_edit_and_withdrawal` cubren bloqueo y carrera de aceptación/edición/retirada. | **Pasa con mocks/emulador.** Carrera con hilos sobre Firestore Emulator; restricciones UI con fixture. |
+| CA-07 | `test_ca01_my_listings_query_isolation_and_actions` y pruebas de API consultan/actualizan anuncios propios y ajenos; UI usa rol Seller. | **Pasa con mocks/emulador.** Firebase Auth de las pruebas backend se simula; el emulador verifica el 404 de propietario ajeno. |
+| CA-08 | Flujos de validación/reintento y `US 10.8 tarjeta antigua no registra interés tras cierre`; `test_patch_rejects_invalid_values_for_every_editable_field`, `test_concurrent_edits_with_same_version_do_not_overwrite_silently`. | **Pasa con fixtures/emulador:** API rechaza tarjeta antigua sin crear swipe, backend conserva el conflicto concurrente y UI mantiene el alert 409 visible tras retirar la tarjeta. |
+| CA-09 | Fallos inyectados en `test_blob_lookup_failure_cleans_prior_upload_and_preserves_listing`, `test_firestore_write_failure_cleans_unreferenced_upload`, `test_uncertain_commit_keeps_uploaded_photo_if_firestore_references_it`, `test_removed_photo_cleanup_is_durable_and_retryable`; E2E de limpieza Azurite. | **Pasa con mocks/emuladores locales:** blob retirado ausente y `photo_cleanup` procesada, `attempts=0`. No se simuló caída abrupta ni se usaron servicios reales. |
+
+## Validación y límites
+
+- Causa raíz de foto: `container.url` de Azurite incluye
+  `/<account>/<container>/`; `_blob_name_for_url` esperaba `/<container>/` en
+  la raíz. Devolvía `None`, `_delete_photo_blob` retornaba sin borrar y la
+  limpieza síncrona marcaba el registro procesado con `attempts=0`. Ahora la
+  ruta del blob se extrae de la URL del contenedor configurado; la prueba
+  unitaria `test_blob_name_validation_supports_azurite_account_path` cubre la
+  forma Azurite y conserva el rechazo de host externo. El E2E confirma blob
+  ausente y un registro único procesado.
+- Antes del fix, `test_blob_name_validation_supports_azurite_account_path`
+  fallaba (`None` en vez del nombre del blob) y el E2E encontró el objeto aún
+  en Azurite. Después, ambas pruebas pasan. La prueba UI de tarjeta antigua
+  también agotaba la espera del texto 409 antes del fix; pasa después de mover
+  el alert fuera de la tarjeta.
+- Causa raíz de UI: el mensaje 409 estaba dentro de `.buyer-swipe-card`;
+  refrescar tras recibir 409 quitaba el nodo que contenía el alert. `BuyerHome`
+  ahora presenta el alert fuera de la tarjeta; componente y E2E comprueban que
+  permanece visible y que no se genera un swipe/interés.
+- El path de Azure Blob suele estar en raíz de contenedor
+  (`/<container>/<blob>`), que también satisface la extracción derivada de
+  `container.url`; compatibilidad evaluada por estructura, sin Azure real.
+- `frontend/e2e/chromium.mjs` y `flows.spec.mjs` ahora disponen cada
+  BrowserContext al acabar un caso. `management.mjs` reutiliza la sesión Seller
+  para el viewport desktop, evitando agotamiento local de recursos. La prueba
+  de preferencias espera que el control se haya montado antes de manipularlo.
+- Ejecución única final: `python -m qa.run --suite all`; Django encontró 286
+  pruebas unitarias (188 pasaron, 98 omitidas sin emuladores), `npm test`
+  39/39, componentes 24/24, integración 290/290 y E2E 9/9. `npm run lint`,
+  `npm run build` y `git diff --check` correctos.
+- Frontend: `npm test` **39/39**, `npm run lint` y `npm run build` correctos.
+  Viewports 390×844 y 1280×900 y teclado se probaron en Chromium de escritorio,
+  no en hardware móvil. El recorrido de componentes usa fixtures de Auth/API;
+  el E2E de gestión usa Auth/Firestore Emulator y Azurite locales. No hay
+  persistencia de navegador conectada a Firebase real.
+- Suposición: los contratos backend de US10.7 son referencia para permisos y
+  elegibilidad; fixtures UI no sustituyen integración navegador/backend.
+- No se usaron servicios/credenciales de producción, no se cambiaron
+  dependencias ni se ejecutó `npm audit`. No se probó Azure real ni hardware
+  móvil físico.
+- Archivos de producto corregidos: `backend/accounts/repository.py` y
+  `frontend/src/pages/BuyerHome.jsx`. Regresiones añadidas en
+  `backend/properties/test_management.py`,
+  `backend/properties/management_e2e.py` y
+  `frontend/component/flows.spec.mjs`. Runner y escenarios E2E:
+  `backend/qa/run.py`, `backend/accounts/auth_e2e.py`,
+  `frontend/component/auth.api.mock.mjs`, `frontend/e2e/auth.mjs` y
+  `frontend/e2e/management.mjs`. Harness de componentes:
+  `frontend/component/mount.jsx` y `frontend/e2e/chromium.mjs`.
+- Documentación actualizada: `docs/TESTING.md`, `resultado.md`,
+  `backend/README.md`, `frontend/README.md`,
+  `Agents mds/us10_backend.md`, `Agents mds/frontend_context.md` y
+  `Agents mds/infra_context.md`.
+
+---
+
+# US11.7 — Verificación de APIs de conversaciones
+
+## Cambios realizados
+
+- Se ampliaron los tests HTTP en `backend/properties/test_conversations.py`:
+  ambas cuentas consultan la conversación común y sus datos; rutas GET no
+  autenticadas devuelven 401 y un tercero no puede acceder a conversaciones
+  ajenas.
+- El payload inválido con `client_message_id` fijo y `content: " "` verifica
+  400 y compara persistencia antes/después, incluyendo ausencia de mensaje.
+- La paginación `before`/`after` prueba llegada de mensajes durante el recorrido
+  y no omisiones; dos viviendas verifican historiales independientes.
+- Se refuerzan las comprobaciones de mensajes/avisos únicos tras reintentos y
+  de resumen/aviso coherentes tras un fallo de commit y retry.
+- No se modificó código de producción: no se encontró un defecto confirmado.
+
+## Criterios de aceptación
+
+| CA | Prueba | Resultado |
+|---|---|---|
+| CA-01 | `test_open_once_for_both_participants` | **Pasa:** BUYER y SELLER comparten el ID de conversación; PENDING/REJECTED se rechazan. |
+| CA-02 | `test_open_once_for_both_participants`, `test_permissions_validation_and_private_responses` | **Pasa con emuladores:** solo participantes ven la conversación, vivienda y otro usuario. |
+| CA-03 | `test_permissions_validation_and_private_responses`, `test_pausing_and_closing_preserve_match_and_history` | **Pasa:** texto y espacios/saltos se conservan; otro participante lo consulta. |
+| CA-04 | `test_sequence_pages_and_distinct_homes` | **Pasa API:** `after` permite obtener novedades sin recargar la página. No verifica actualización visual automática/push. |
+| CA-05 | `test_sequence_pages_and_distinct_homes`, `test_history_survives_logout_and_direct_client_access_is_denied` | **Pasa con emuladores:** cursores de historial, novedades, persistencia y re-login. |
+| CA-06 | `test_permissions_validation_and_private_responses`, `test_rechecks_match_for_existing_conversations` | **Pasa con Auth Emulator:** 401 anónimo; tercero recibe 404 y no obtiene conversaciones ajenas. |
+| CA-07 | `test_permissions_validation_and_private_responses` | **Pasa:** vacíos, blancos, límite, tipos/UUID inválidos y campos extra rechazados; el payload especificado no escribe mensaje ni aviso. |
+| CA-08 | `test_concurrent_sends_idempotency_and_latest_summary` | **Pasa con Firestore Emulator:** reintentos iguales producen un mensaje/aviso; contenido distinto con la misma clave da 409. |
+| CA-09 | `test_concurrent_sends_idempotency_and_latest_summary`, `test_sequence_pages_and_distinct_homes` | **Pasa con Firestore Emulator:** secuencias distintas, orden y separación de viviendas comprobados. |
+| CA-10 | `test_commit_failure_rolls_back_message_summary_and_notice` | **Pasa con fallo inyectado:** commit rechazado no altera documentos; retry conserva mensaje, resumen y aviso coherentes. |
+
+## Verificación y límites
+
+- Comando completo de README ejecutado una vez con Firebase Auth y Firestore
+  Emulator local: **290/290 tests pasaron**, cero omitidos.
+- Tras añadir asserts finales de cantidad de documentos y estado del retry,
+  las dos pruebas específicas de concurrencia/idempotencia y rollback pasaron
+  **2/2**.
+- Las carreras usan hilos y barreras con solicitudes HTTP reales. El fallo
+  prueba una precondición inválida en el commit emulado y compara el estado
+  Firestore antes y después.
+- Una ejecución previa reveló que un assert antiguo esperaba siempre `home`
+  primero, lo que no respeta el desempate contractual por ID cuando los
+  timestamps coinciden. El test ahora compara el orden real (`updated_at DESC`,
+  ID DESC) y verifica las dos páginas sin pérdidas. No se cambió producto.
+- No se conectó Firebase de producción. No se probaron el frontend, la
+  actualización visual automática/push ni índices compuestos en producción.
+- Archivos modificados: `backend/properties/test_conversations.py`,
+  `Agents mds/us11_backend.md`, `Agents mds/backend_context.md`,
+  `backend/README.md` y `resultado.md`.
+- Commit propuesto (sin crear commit): `test(us11.7): verificar contratos y concurrencia de conversaciones`
+
+# US11.8 — Verificación del recorrido completo de comunicación
+
+## Cambios realizados
+
+- `ConversationRoute` remonta el chat por `conversationId`, evitando conservar
+  mensajes y estado de otra conversación.
+- El historial anterior y el envío aceptan `AbortSignal`; las peticiones se
+  cancelan al cambiar de conversación o desmontar el chat.
+- El chat muestra los estados `Enviando…`, `No enviado` y `Confirmado` y anuncia
+  cambios del historial con `aria-live`.
+- Las tarjetas de «Mensajes» identifican accesiblemente a la persona y vivienda.
+  Los avisos `MESSAGE` enlazan al ID de conversación y el GET protegido sigue
+  decidiendo si la cuenta puede entrar.
+- Se añadieron ocho recorridos de Chromium en `frontend/component/flows.spec.mjs`
+  y soporte de fixtures locales para mensajes, reintentos de red, logout y
+  expiración. No se modificó el backend ni las dependencias.
+
+## Criterios de aceptación
+
+| CA | Prueba | Resultado |
+|---|---|---|
+| CA-01 — Acceso desde match confirmado | `US 11.8 comprador abre el chat desde un match y el contenido HTML se presenta como texto` | **Pasa con mocks:** abre desde match y envía el mensaje desde el rol Buyer. |
+| CA-02 — Conversaciones propias | `US 11.8 vendedor consulta el chat, carga historial anterior y responde con teclado`; `US 11.8 cerrar sesión limpia el chat, detiene consultas y permite recuperar el historial` | **Pasa con mocks:** lista, identidad interlocutor/vivienda y acceso de Buyer/Seller. |
+| CA-03 — Envío | Casos Buyer desde match y Seller en conversación | **Pasa con mocks:** ambos envían y el destinatario visualiza el mismo contenido confirmado. |
+| CA-04 — Recepción/actualización | `US 11.8 recibe mensajes nuevos por actualización periódica sin perder los recientes` | **Pasa con mocks:** el timer real de cinco segundos obtiene `after` y agrega la novedad sin perder el mensaje reciente ni el anterior. No hay push. |
+| CA-05 — Historial | `US 11.8 vendedor consulta el chat...`; logout/re-login de ambos roles | **Pasa con mocks:** `before` carga mensajes anteriores y los dos roles recuperan historial. Persistencia real del backend verificada previamente en US11.7 con emuladores; no reejecutada. |
+| CA-06 — Privacidad | `US 11.8 el enlace de notificación abre la conversación indicada y respeta el 404 de permisos` | **Pasa con mocks:** 404 no muestra mensajes. Acceso de terceros del API verificado previamente con Auth/Firestore Emulator en US11.7. |
+| CA-07 — Validación | `US 11.8 comprador abre el chat...`; `test_permissions_validation_and_private_responses` (US11.7) | **Pasa con mocks/emulador:** UI impide vacío y >2000 caracteres; API rechazó tipos inválidos y otros payloads en US11.7. |
+| CA-08 — Notificaciones | `US 11.8 el enlace de notificación...`; `test_concurrent_sends_idempotency_and_latest_summary` (US11.7) | **Pasa con mocks/emulador:** enlace abre la conversación indicada; aviso único e idempotencia ya se probaron en Firestore Emulator. |
+| CA-09 — Orden e independencia | `US 11.8 cambiar de chat aborta la carga anterior y no mezcla los mensajes`; `US 11.8 recibe mensajes nuevos...`; `test_sequence_pages_and_distinct_homes` (US11.7) | **Pasa con mocks/emulador:** no mezcla chats y conserva orden/páginas; independencia entre viviendas probada antes en Firestore Emulator. |
+| CA-10 — Fallos y reintentos | `US 11.8 conserva el texto y el identificador de cliente al reintentar un envío fallido`; `US 11.8 cerrar sesión limpia el chat...` | **Pasa con fallo simulado:** desconexión inyectada, texto y UUID conservados, un único mensaje visible; polling retenido se aborta al cerrar sesión y no vuelve a consultar. |
+
+## Verificación y límites
+
+- `node --test component/flows.spec.mjs`: **32/32**; los ocho casos US11.8
+  pasan. Pruebas en Chromium local, con fixture API/Auth, sin servicios externos.
+- `npm test`: **42/42**. Esta orden no descubre `flows.spec.mjs`; por eso se
+  ejecutó la suite Chromium explícitamente.
+- `npm run lint` y `npm run build`: pasan.
+- Los viewports 390×844 y 1280×900 y navegación por teclado pasan en Chromium de
+  escritorio emulado. No equivale a probar móvil físico ni lector de pantalla.
+- La desconexión y los 404 son respuestas inyectadas en el harness; no son fallos
+  de una conexión real. El polling usa el timer de la UI, pero la persistencia de
+  los mensajes y permisos se verificó aparte en US11.7.
+- No se volvió a ejecutar el backend porque no hubo cambios en sus fuentes.
+  Auth/Firestore de producción, Azure, Web Push y transporte push no se probaron.
+
+Archivos modificados por US11.8: `frontend/src/App.jsx`,
+`frontend/src/pages/ConversationPage.jsx`,
+`frontend/src/pages/ConversationsPage.jsx`,
+`frontend/src/pages/NotificationsPage.jsx`,
+`frontend/component/api.mock.mjs`, `frontend/component/mount.jsx`,
+`frontend/component/flows.spec.mjs`, `frontend/README.md`,
+`backend/README.md`, `Agents mds/frontend_context.md`,
+`Agents mds/us11_backend.md` y `resultado.md`.

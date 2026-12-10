@@ -4,12 +4,16 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import react from '@vitejs/plugin-react'
 import { createServer } from 'vite'
+import { assertNoOverflow } from '../e2e/browser-app.mjs'
 import { startChromium, waitFor } from '../e2e/chromium.mjs'
 
 const mocks = new Map([
   ['../api/conversations', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/properties', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
+  ['../api/notifications', fileURLToPath(new URL('./notifications.mock.mjs', import.meta.url))],
+  ['../api/auth', fileURLToPath(new URL('./auth.api.mock.mjs', import.meta.url))],
   ['../hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
+  ['./hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
 ])
 let browser, server, origin
 const success = (data, hold) => ({ status: 200, data, hold })
@@ -23,6 +27,25 @@ const home = {
 }
 const candidate = (id, name) => ({ id, status: 'CONFIRMED', buyer: { id, name }, seller: { id: 'seller', name: 'Vendedora' }, listing: home, confirmed_at: stamp, created_at: stamp })
 const proposal = (status) => ({ id: 'proposal', created_at: stamp, status, listing: home, seller: { name: 'Vendedora' } })
+const conversation = (id = 'chat-1', lastMessage = null, otherUser = {
+  id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER',
+}) => ({
+  id,
+  match_id: `match-${id}`,
+  other_user: otherUser,
+  inmueble: { id: 'home', title: 'Piso de prueba', status: 'ACTIVE' },
+  last_message: lastMessage,
+  created_at: stamp,
+  updated_at: stamp,
+})
+const chatMessage = (id, sequence, content, sender = 'seller-uid', role = 'SELLER', chat = 'chat-1') => ({
+  id,
+  conversation_id: chat,
+  sequence,
+  sender: { id: sender, name: role === 'BUYER' ? 'Comprador QA' : 'Vendedora QA', role },
+  content,
+  created_at: stamp,
+})
 const defaults = Object.fromEntries([
   'min_price', 'max_price', 'min_area', 'max_area', 'bedrooms', 'min_bathrooms',
   'people_offered', 'is_shared', 'city', 'postal_code',
@@ -50,7 +73,7 @@ after(async () => {
 
 function component(name, view, options, assertions) {
   test(name, { timeout: 45000 }, async () => {
-    const tab = await browser.tab()
+    const tab = await browser.tab(options.viewport)
     try {
       await tab.navigate(origin + '/component/index.html')
       await waitFor(() => tab.evaluate(() => Boolean(window.qa)), 'React listo para montar')
@@ -61,6 +84,8 @@ function component(name, view, options, assertions) {
     } catch (failure) {
       await browser.capture(name + '-failed')
       throw failure
+    } finally {
+      await tab.close()
     }
   })
 }
@@ -71,6 +96,205 @@ const release = (tab, key) => tab.evaluate((name) => window.qa.release(name), ke
 const disabled = (tab, selector) => tab.evaluate((query) => document.querySelector(query).disabled, selector)
 const hasButton = (tab, title) => tab.evaluate((label) =>
   [...document.querySelectorAll('button')].some((button) => button.innerText.trim() === label), title)
+
+component('US 10.8 recorrido vendedor-comprador persiste, filtra y comunica estados', 'Journey', {
+  path: '/vendedor/inmuebles',
+  role: 'SELLER',
+  viewport: { width: 390, height: 844, mobile: true },
+  replies: {
+    getMyProperties: [
+      success({ items: [{ ...home, version: 1, photos: [
+        'data:image/png;base64,iVBORw0KGgo=',
+        'data:image/png;base64,iVBORw0KGgoB',
+      ], can_edit: true, can_pause: true, can_withdraw: true }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', version: 2,
+        photos: ['data:image/png;base64,iVBORw0KGgo=', 'blob:added-photo', 'data:image/png;base64,iVBORw0KGgoB'],
+        can_edit: true, can_pause: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'PAUSED',
+        version: 3, photos: ['data:image/png;base64,iVBORw0KGgo='], can_edit: true, can_reactivate: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'PAUSED',
+        version: 3, can_edit: true, can_reactivate: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'ACTIVE',
+        version: 4, can_edit: true, can_pause: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'ACTIVE',
+        version: 4, can_edit: true, can_pause: true, can_withdraw: true,
+      }] }),
+      success({ items: [{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00', availability: 'CLOSED',
+        closure_reason: 'WITHDRAWN', version: 5, can_edit: false,
+      }] }),
+    ],
+    getPropertyForEditing: [success({
+      ...home, version: 1, photos: [
+        'data:image/png;base64,iVBORw0KGgo=',
+        'data:image/png;base64,iVBORw0KGgoB',
+      ], can_edit: true,
+    })],
+    savePropertyEdit: [success({ id: 'home', version: 2 })],
+    changePropertyAvailability: [
+      success({ id: 'home', availability: 'PAUSED', version: 3 }),
+      success({ id: 'home', availability: 'ACTIVE', version: 4 }),
+      success({ id: 'home', availability: 'CLOSED', version: 5 }),
+    ],
+    exploreProperties: [
+      success(page([])),
+      success(page([{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00',
+        photos: ['data:image/png;base64,iVBORw0KGgo='],
+      }])),
+      success(page([{
+        ...home, title: 'Piso reformado', city: 'Girona', price: '1100.00',
+        photos: ['data:image/png;base64,iVBORw0KGgo='],
+      }])),
+      success(page([])),
+    ],
+    getSearchPreferences: [success(defaults)],
+    getFilterOptions: [success({ cities: ['Girona'] })],
+    saveSearchPreferences: [success({ ...defaults, city: 'Girona', max_price: '1200.00' })],
+    getConfirmedMatches: [success(page([{
+      ...candidate('match-home', 'Ana'),
+      listing: {
+        ...home, title: 'Piso reformado', availability: 'CLOSED', closure_reason: 'WITHDRAWN',
+      },
+    }]))],
+    getNotifications: [success(page([{
+      id: 'withdrawal-notice',
+      type: 'LISTING_CLOSED',
+      message: 'La vivienda ya no está disponible: Retirada por el propietario.',
+      created_at: stamp,
+      listing: { title: 'Piso reformado' },
+    }]))],
+  },
+}, async (tab) => {
+  const desktop = await browser.tab()
+  await desktop.navigate(origin + '/component/index.html')
+  await waitFor(() => desktop.evaluate(() => Boolean(window.qa)), 'React listo en escritorio')
+  await desktop.evaluate((options) => window.qa.mount('Journey', options), {
+    path: '/vendedor/inmuebles', role: 'SELLER',
+    replies: { getMyProperties: [success({ items: [{ ...home, version: 1, can_edit: true }] })] },
+  })
+  await desktop.text('Mis inmuebles')
+  await assertNoOverflow(desktop, 1280)
+
+  await tab.text('Mis inmuebles')
+  await assertNoOverflow(tab, 390)
+  await tab.keyboardClick('Editar inmueble')
+  await tab.text('Editar inmueble')
+  await tab.fill('#property-title', 'Piso reformado')
+  await tab.fill('#property-city', 'Girona')
+  await tab.fill('#property-price', '1100')
+  await tab.evaluate(() => {
+    const input = document.querySelector('#property-photos-input')
+    const files = new DataTransfer()
+    files.items.add(new File([new Uint8Array([0xff, 0xd8, 0xff, 0x00])], 'added.jpg', { type: 'image/jpeg' }))
+    input.files = files.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.text('Fotografía 3 · Nueva')
+  await tab.click('Mover fotografía 3 hacia delante')
+  await assertNoOverflow(tab, 390)
+  await tab.click('Guardar cambios')
+  await tab.text('Cambios guardados')
+  assert.deepEqual(await tab.evaluate(() => {
+    const [, values, photos, version] = window.qa.calls.find((call) => call.name === 'savePropertyEdit').args
+    return {
+      title: values.title,
+      city: values.city,
+      price: values.price,
+      photos: photos.map((photo) => photo.file ? photo.file.name : photo.preview),
+      version,
+    }
+  }), {
+    title: 'Piso reformado',
+    city: 'Girona',
+    price: '1100',
+    photos: ['data:image/png;base64,iVBORw0KGgo=', 'added.jpg', 'data:image/png;base64,iVBORw0KGgoB'],
+    version: 1,
+  })
+
+  await tab.click('Volver a mis inmuebles')
+  await tab.text('Piso reformado')
+  assert.equal(await tab.evaluate(() => document.querySelector('.seller-properties__card img').getAttribute('src')),
+    'data:image/png;base64,iVBORw0KGgo=')
+  await tab.keyboardClick('Pausar')
+  await tab.text('Inmueble pausado.')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Pausado')), true)
+  assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [['home', 'pausar', 2]])
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-unmatched', replies: window.qa.replies,
+  }))
+  await tab.text('No hay más viviendas por explorar.')
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/vendedor/inmuebles', role: 'SELLER', replies: window.qa.replies,
+  }))
+  await tab.text('Estado: Pausado')
+  await tab.click('Reactivar')
+  await tab.text('Inmueble reactivado.')
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-new', replies: window.qa.replies,
+  }))
+  await tab.text('Piso reformado')
+  await assertNoOverflow(tab, 390)
+  await tab.click('Filtros')
+  await tab.text('Preferencias de búsqueda')
+  await waitFor(() => tab.evaluate(() => Boolean(document.querySelector('#pref-city'))),
+    'opciones de ciudad cargadas')
+  await tab.evaluate(() => {
+    const city = document.querySelector('#pref-city')
+    city.value = 'Girona'
+    city.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await tab.fill('#pref-max-price', '1200')
+  await tab.keyboardClick('Aplicar filtros')
+  await tab.text('Piso reformado')
+  await waitFor(async () => (await calls(tab, 'exploreProperties')).length === 2, 'explorador actualizado con filtros')
+  assert.deepEqual(await calls(tab, 'saveSearchPreferences'), [[{
+    city: 'Girona', postal_code: null, min_price: null, max_price: '1200',
+    min_area: null, max_area: null, bedrooms: null, min_bathrooms: null,
+    people_offered: null, is_shared: null,
+  }]])
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-rated', replies: window.qa.replies,
+  }))
+  await tab.text('No hay más viviendas por explorar.')
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/vendedor/inmuebles', role: 'SELLER', replies: window.qa.replies, confirmResult: false,
+  }))
+  await tab.text('Piso reformado')
+  await tab.click('Retirar')
+  assert.equal((await calls(tab, 'changePropertyAvailability')).length, 0)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Activo')), true)
+  await tab.evaluate(() => { window.qa.confirmResult = true })
+  await tab.click('Retirar')
+  await tab.text('Inmueble retirado; su historial se conserva.')
+  await tab.text('Estado: Cerrado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Retirado por el propietario')), true)
+
+  await tab.evaluate(() => window.qa.mount('Journey', {
+    path: '/comprador/matches', role: 'BUYER', replies: window.qa.replies,
+  }))
+  await tab.text('Anuncio cerrado')
+  await tab.click('Notificaciones')
+  await tab.text('La vivienda ya no está disponible: Retirada por el propietario.')
+  await tab.text('Piso reformado')
+  await assertNoOverflow(tab, 390)
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('.notifications-page__item').length), 1)
+  assert.deepEqual(await tab.evaluate(() => window.qa.unexpected), [])
+})
 
 component('US 10.1 estados, paginación y gestión de inmuebles', 'SellerPropertiesPage', {
   path: '/vendedor/inmuebles',
@@ -129,6 +353,21 @@ component('US 10.1 error, reintento y lista vacía', 'SellerPropertiesPage', {
   await tab.click('Reintentar')
   await tab.text('Todavía no tienes inmuebles publicados.')
   assert.equal(await tab.evaluate(() => document.querySelector('a[href="/publicar"]').textContent), 'Publicar inmueble')
+})
+
+component('US 10.8 tarjeta antigua no registra interés tras cierre', 'BuyerHome', {
+  replies: {
+    exploreProperties: [success(page([home])), success(page([]))],
+    decideProperty: [error(409, 'El anuncio ya no está disponible.')],
+  },
+}, async (tab) => {
+  await tab.text(home.title)
+  await tab.keyboardClick('Me interesa')
+  await tab.text('No hay más viviendas por explorar.')
+  await tab.text('Esta vivienda ya tenía una decisión. Actualizando el explorador…')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [['home', 'LIKE']])
+  assert.equal(await tab.evaluate(() => document.querySelector('.buyer-swipe-card')), null)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('¡Match confirmado!')), false)
 })
 
 component('US 10.1 reactivación y retirada', 'SellerPropertiesPage', {
@@ -541,4 +780,392 @@ component('US 9.8 una propuesta obsoleta queda sin acciones hasta recuperar el e
   await tab.text('Cancelada')
   assert.equal(await hasButton(tab, 'Rechazar'), false)
   assert.deepEqual(await calls(tab, 'resolveProposal'), [['proposal', 'aceptar']])
+})
+
+component('US 1.1 login valida credenciales y navega al panel del rol', 'App', {
+  path: '/login',
+  user: null,
+  replies: {
+    login: [
+      error(401, 'Email o contraseña incorrectos.'),
+      success({ uid: 'seller', name: 'Vendedora QA', role: 'SELLER' }),
+    ],
+    getActiveProperties: [success({ properties: [] })],
+    getNotifications: [success(page([]))],
+  },
+}, async (tab) => {
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('Introduce un email válido.')
+  await tab.text('La contraseña es obligatoria.')
+  assert.equal((await calls(tab, 'login')).length, 0)
+
+  await tab.fill('#email', 'seller@example.com')
+  await tab.fill('#password', 'incorrecta')
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('Email o contraseña incorrectos.')
+
+  await tab.fill('#password', 'correcta')
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('Sin inmuebles publicados')
+  assert.deepEqual(await calls(tab, 'login'), [
+    [{ email: 'seller@example.com', password: 'incorrecta' }],
+    [{ email: 'seller@example.com', password: 'correcta' }],
+  ])
+})
+
+component('US 1.1 registro valida, permite reintentar y respeta el rol', 'App', {
+  path: '/registro/vendedor',
+  user: null,
+  replies: {
+    registerUser: [
+      error(409, 'El email ya está registrado.'),
+      {
+        status: 201,
+        data: { uid: 'new-seller', name: 'Vendedora QA', email: 'seller@example.com', role: 'SELLER' },
+      },
+    ],
+    getActiveProperties: [success({ properties: [] })],
+    getNotifications: [success(page([]))],
+  },
+}, async (tab) => {
+  await tab.click('Crear cuenta', 'form')
+  await tab.text('El nombre es obligatorio.')
+  await tab.text('El email es obligatorio.')
+  assert.equal((await calls(tab, 'registerUser')).length, 0)
+
+  await tab.fill('#name', 'Vendedora QA')
+  await tab.fill('#email', 'seller@example.com')
+  await tab.fill('#password', 'Test password value 123!')
+  await tab.click('Crear cuenta', 'form')
+  await tab.text('El email ya está registrado.')
+
+  await tab.fill('#email', ' Seller@Example.com ')
+  await tab.click('Crear cuenta', 'form')
+  await tab.text('Sin inmuebles publicados')
+  assert.deepEqual(await calls(tab, 'registerUser'), [
+    [{ name: 'Vendedora QA', email: 'seller@example.com', password: 'Test password value 123!', role: 'SELLER' }],
+    [{ name: 'Vendedora QA', email: 'seller@example.com', password: 'Test password value 123!', role: 'SELLER' }],
+  ])
+})
+
+component('US 1.1 acceso privado redirige al panel del rol autenticado', 'App', {
+  path: '/vendedor/inmuebles',
+  role: 'BUYER',
+  replies: { exploreProperties: [success(page([]))] },
+}, async (tab) => {
+  await tab.text('No hay más viviendas por explorar')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Mis inmuebles')), false)
+})
+
+component('US 11.8 comprador abre el chat desde un match y el contenido HTML se presenta como texto', 'App', {
+  path: '/comprador/matches',
+  role: 'BUYER',
+  viewport: { width: 390, height: 844, mobile: true },
+  replies: {
+    getConfirmedMatches: [success(page([candidate('match-chat', 'Vendedor de prueba')]))],
+    openConversation: [success({ id: 'chat-1' })],
+    getConversation: [success(conversation())],
+    getConversationMessages: [success({
+      items: [chatMessage('html-message', 1, '<img src=x onerror=alert(1)>')],
+      next_before: null,
+      next_after: null,
+    })],
+    sendConversationMessage: [success(chatMessage(
+      'buyer-message', 2, '¿Te iría bien visitar el piso el viernes?', 'buyer-uid', 'BUYER',
+    ))],
+  },
+}, async (tab) => {
+  await tab.keyboardClick('Enviar mensaje a Vendedora')
+  await tab.text('Vendedora QA')
+  await tab.text('Piso de prueba')
+  await tab.text('<img src=x onerror=alert(1)>')
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('.conversation__messages img').length), 0)
+  assert.deepEqual(await calls(tab, 'openConversation'), [['match-chat']])
+  assert.equal(await disabled(tab, '.conversation__composer button[type="submit"]'), true)
+  await tab.fill('#conversation-content', 'x'.repeat(2001))
+  assert.equal(await disabled(tab, '.conversation__composer button[type="submit"]'), true)
+  await tab.fill('#conversation-content', '¿Te iría bien visitar el piso el viernes?')
+  await tab.keyboardClick('Enviar')
+  await tab.text('¿Te iría bien visitar el piso el viernes?')
+  assert.deepEqual((await calls(tab, 'sendConversationMessage'))[0][1].content,
+    '¿Te iría bien visitar el piso el viernes?')
+  await assertNoOverflow(tab, 390)
+})
+
+component('US 11.8 vendedor consulta el chat, carga historial anterior y responde con teclado', 'App', {
+  path: '/conversaciones',
+  role: 'SELLER',
+  viewport: { width: 1280, height: 900 },
+  replies: {
+    getConversations: [success(page([conversation('chat-1', {
+      id: 'latest', content: 'Mensaje reciente', created_at: stamp,
+    }, { id: 'buyer-uid', name: 'Comprador QA', role: 'BUYER' })]))],
+    getConversation: [success(conversation('chat-1', null, {
+      id: 'buyer-uid', name: 'Comprador QA', role: 'BUYER',
+    }))],
+    getConversationMessages: [
+      success({
+        items: [chatMessage('message-51', 51, 'Mensaje reciente', 'buyer-uid', 'BUYER')],
+        next_before: 51,
+        next_after: null,
+      }),
+      success({
+        items: [chatMessage('message-50', 50, 'Mensaje anterior', 'buyer-uid', 'BUYER')],
+        next_before: null,
+        next_after: null,
+      }),
+    ],
+    sendConversationMessage: [success(chatMessage('reply-52', 52, 'Respuesta del vendedor'))],
+  },
+}, async (tab) => {
+  await tab.keyboardClick('Abrir conversación con Comprador QA sobre Piso de prueba')
+  await tab.text('Comprador QA')
+  await tab.text('Piso de prueba')
+  await tab.text('Mensaje reciente')
+  await tab.keyboardClick('Cargar mensajes anteriores')
+  await tab.text('Mensaje anterior')
+  await tab.fill('#conversation-content', 'Respuesta del vendedor')
+  await tab.keyboardClick('Enviar')
+  await tab.text('Respuesta del vendedor')
+  await tab.text('Confirmado')
+  const [send] = await calls(tab, 'sendConversationMessage')
+  assert.equal(send[0], 'chat-1')
+  assert.equal(send[1].content, 'Respuesta del vendedor')
+  assert.match(send[1].client_message_id, /^[0-9a-f-]{36}$/)
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('.conversation__messages li').length), 3)
+})
+
+component('US 11.8 recibe mensajes nuevos por actualización periódica sin perder los recientes', 'App', {
+  path: '/conversaciones/chat-1',
+  role: 'BUYER',
+  replies: {
+    getConversation: [success(conversation())],
+    getConversationMessages: [
+      success({
+        items: [chatMessage('message-51', 51, 'Mensaje reciente')],
+        next_before: 51,
+        next_after: null,
+      }),
+      success({
+        items: [chatMessage('message-50', 50, 'Mensaje antiguo')],
+        next_before: null,
+        next_after: null,
+      }),
+      ...Array.from({ length: 8 }, () => success({
+        items: [chatMessage('message-52', 52, 'Mensaje nuevo')],
+        next_before: null,
+        next_after: null,
+      })),
+    ],
+  },
+}, async (tab) => {
+  await tab.evaluate(() => Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: 'hidden',
+  }))
+  await tab.text('Mensaje reciente')
+  await tab.keyboardClick('Cargar mensajes anteriores')
+  await tab.text('Mensaje antiguo')
+  assert.equal((await calls(tab, 'getConversationMessages')).length, 2)
+  await tab.evaluate(() => Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: 'visible',
+  }))
+  await waitFor(async () => (await calls(tab, 'getConversationMessages')).length === 3, 'poll periódico', 12000)
+  await tab.text('Mensaje nuevo')
+  const requests = await tab.evaluate(() => window.qa.calls
+    .filter((record) => record.name === 'getConversationMessages')
+    .map(({ args }) => ({ conversationId: args[0], before: args[1].before, after: args[1].after })))
+  assert.deepEqual(requests.map(({ before, after }) => [before ?? null, after ?? null]), [
+    [null, null], [51, null], [null, 51],
+  ])
+  assert.deepEqual(
+    await tab.evaluate(() => [...document.querySelectorAll('.conversation__messages li p')].map((node) => node.textContent)),
+    ['Mensaje antiguo', 'Mensaje reciente', 'Mensaje nuevo'],
+  )
+})
+
+component('US 11.8 conserva el texto y el identificador de cliente al reintentar un envío fallido', 'App', {
+  path: '/conversaciones/chat-1',
+  role: 'BUYER',
+  replies: {
+    getConversation: [success(conversation())],
+    getConversationMessages: [success({ items: [], next_before: null, next_after: null })],
+    sendConversationMessage: [
+      { throw: 'Conexión interrumpida', hold: 'send-failure' },
+      success(chatMessage('sent-message', 1, 'Visita el viernes', 'buyer-uid', 'BUYER')),
+    ],
+  },
+}, async (tab) => {
+  await tab.fill('#conversation-content', 'Visita el viernes')
+  await tab.keyboardClick('Enviar')
+  await tab.text('Enviando…')
+  await release(tab, 'send-failure')
+  await tab.text('No enviado')
+  await tab.text('No hay conexión con el servidor. Puedes reintentarlo.')
+  await tab.keyboardClick('Reintentar envío')
+  await tab.text('Confirmado')
+  assert.equal(await tab.evaluate(() => document.querySelector('#conversation-content').value), '')
+  const attempts = await tab.evaluate(() => window.qa.calls
+    .filter((record) => record.name === 'sendConversationMessage')
+    .map(({ args }) => ({ conversationId: args[0], payload: args[1] })))
+  assert.equal(attempts.length, 2)
+  assert.deepEqual(attempts[0], attempts[1])
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('.conversation__messages li').length), 1)
+})
+
+component('US 11.8 el enlace de notificación abre la conversación indicada y respeta el 404 de permisos', 'App', {
+  path: '/notificaciones',
+  role: 'BUYER',
+  replies: {
+    getNotifications: Array.from({ length: 2 }, () => success(page([
+      {
+        id: 'notice-1',
+        type: 'MESSAGE',
+        message: 'Tienes un mensaje nuevo.',
+        conversation_id: 'chat-1',
+        created_at: stamp,
+      },
+      {
+        id: 'notice-forbidden',
+        type: 'MESSAGE',
+        message: 'Otro mensaje.',
+        conversation_id: 'chat-forbidden',
+        created_at: stamp,
+      },
+    ]))),
+    getConversation: [success(conversation()), error(404, 'No autorizado')],
+    getConversationMessages: [success({ items: [], next_before: null, next_after: null })],
+  },
+}, async (tab) => {
+  await tab.keyboardClick('Abrir conversación')
+  await tab.text('Vendedora QA')
+  assert.deepEqual(await tab.evaluate(() => window.qa.calls
+    .filter((record) => record.name === 'getConversation')
+    .map(({ args }) => args[0])), ['chat-1'])
+  await tab.click('Notificaciones')
+  await tab.text('Otro mensaje.')
+  await tab.evaluate(() => [...document.querySelectorAll('a')].find((link) =>
+    link.href.endsWith('/conversaciones/chat-forbidden')).click())
+  await tab.text('No se encontró esta conversación o no tienes acceso.')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Sin mensajes todavía')), false)
+  assert.equal((await calls(tab, 'getConversationMessages')).length, 1)
+})
+
+component('US 11.8 cambiar de chat aborta la carga anterior y no mezcla los mensajes', 'App', {
+  path: '/conversaciones/chat-1',
+  role: 'BUYER',
+  replies: {
+    getConversation: [success(conversation()), success(conversation('chat-2'))],
+    getConversationMessages: [
+      success({ items: [chatMessage('chat-1-message', 1, 'Solo chat uno')], next_before: 1, next_after: null }),
+      { ...success({ items: [chatMessage('old-pending', 0, 'Respuesta tardía')], next_before: null, next_after: null }), hold: 'old-history' },
+      success({ items: [chatMessage('chat-2-message', 1, 'Solo chat dos', 'seller-uid', 'SELLER', 'chat-2')], next_before: null, next_after: null }),
+    ],
+    getConversations: [success(page([conversation('chat-2')]))],
+  },
+}, async (tab) => {
+  await tab.text('Solo chat uno')
+  await tab.keyboardClick('Cargar mensajes anteriores')
+  await waitFor(async () => (await calls(tab, 'getConversationMessages')).length === 2, 'historial anterior pendiente')
+  await tab.evaluate(() => document.querySelector('.dashboard-back-link').click())
+  await tab.text('Mensajes')
+  await tab.keyboardClick('Abrir conversación con Vendedora QA sobre Piso de prueba')
+  await tab.text('Solo chat dos')
+  assert.equal(await tab.evaluate(() => window.qa.calls
+    .filter((record) => record.name === 'getConversationMessages')[1].args[1].signal.aborted), true)
+  await release(tab, 'old-history')
+  await tab.text('Solo chat dos')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Solo chat uno')), false)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Respuesta tardía')), false)
+  assert.deepEqual(await tab.evaluate(() => window.qa.calls
+    .filter((record) => record.name === 'getConversation')
+    .map(({ args }) => args[0])), ['chat-1', 'chat-2'])
+})
+
+component('US 11.8 cerrar sesión limpia el chat, detiene consultas y permite recuperar el historial', 'App', {
+  path: '/conversaciones/chat-1',
+  role: 'BUYER',
+  replies: {
+    getConversation: [success(conversation()), success(conversation()), success(conversation('chat-1', null, {
+      id: 'buyer-uid', name: 'Comprador QA', role: 'BUYER',
+    }))],
+    getConversationMessages: [
+      success({ items: [chatMessage('private-message', 1, 'Mensaje privado')], next_before: null, next_after: null }),
+      { ...success({ items: [], next_before: null, next_after: null }), hold: 'poll-on-logout' },
+      success({ items: [chatMessage('private-message', 1, 'Mensaje privado')], next_before: null, next_after: null }),
+      success({ items: [chatMessage('private-message', 1, 'Mensaje privado')], next_before: null, next_after: null }),
+    ],
+    exploreProperties: [success(page([]))],
+    getActiveProperties: [success({ properties: [] })],
+    getNotifications: [success(page([]))],
+    login: [
+      success({ uid: 'buyer-uid', name: 'Comprador QA', role: 'BUYER' }),
+      success({ uid: 'seller-uid', name: 'Vendedora QA', role: 'SELLER' }),
+    ],
+    getConversations: [
+      success(page([conversation('chat-1', {
+        id: 'private-message', content: 'Mensaje privado', created_at: stamp,
+      })])),
+      success(page([conversation('chat-1', {
+        id: 'private-message', content: 'Mensaje privado', created_at: stamp,
+      }, { id: 'buyer-uid', name: 'Comprador QA', role: 'BUYER' })])),
+    ],
+  },
+}, async (tab) => {
+  await tab.text('Mensaje privado')
+  await tab.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(async () => (await calls(tab, 'getConversationMessages')).length === 2, 'poll iniciado')
+  await tab.click('Cerrar sesión')
+  await tab.text('Encuentra tu')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Mensaje privado')), false)
+  assert.equal(await tab.evaluate(() => window.qa.calls
+    .filter((record) => record.name === 'getConversationMessages')[1].args[1].signal.aborted), true)
+  await release(tab, 'poll-on-logout')
+  await new Promise((resolve) => setTimeout(resolve, 5200))
+  assert.equal((await calls(tab, 'getConversationMessages')).length, 2)
+  await tab.click('Iniciar sesión', 'header')
+  await tab.text('Accede a tu cuenta')
+  await tab.fill('#email', 'buyer@example.com')
+  await tab.fill('#password', 'password de prueba')
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('No hay más viviendas por explorar')
+  await tab.keyboardClick('Mensajes')
+  await tab.text('Vendedora QA')
+  await tab.keyboardClick('Abrir conversación con Vendedora QA sobre Piso de prueba')
+  await tab.text('Mensaje privado')
+  await tab.click('Cerrar sesión')
+  await tab.text('Encuentra tu')
+  await tab.click('Iniciar sesión', 'header')
+  await tab.text('Accede a tu cuenta')
+  await tab.fill('#email', 'seller@example.com')
+  await tab.fill('#password', 'password de prueba')
+  await tab.keyboardClick('Iniciar sesión')
+  await tab.text('Sin inmuebles publicados')
+  await tab.keyboardClick('Mensajes')
+  await tab.text('Comprador QA')
+  await tab.keyboardClick('Abrir conversación con Comprador QA sobre Piso de prueba')
+  await tab.text('Comprador QA')
+  await tab.text('Mensaje privado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Cerrar sesión')), true)
+  assert.equal(await tab.evaluate(() => window.qa.calls.filter((record) => record.name === 'login').length), 2)
+})
+
+component('US 11.8 presenta estados vacíos, errores recuperables y sesión expirada', 'App', {
+  path: '/conversaciones',
+  role: 'BUYER',
+  replies: {
+    getConversations: [
+      error(503, 'Servicio no disponible'),
+      success(page([conversation('chat-expired')])),
+    ],
+    getConversation: [error(401, 'Sesión caducada')],
+  },
+}, async (tab) => {
+  await tab.text('No se pudieron cargar tus conversaciones.')
+  await tab.click('Reintentar')
+  await tab.keyboardClick('Abrir conversación con Vendedora QA sobre Piso de prueba')
+  await tab.text('Encuentra tu')
+  assert.equal(await tab.evaluate(() => window.qa.expireCount), 1)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Sesión caducada')), false)
 })

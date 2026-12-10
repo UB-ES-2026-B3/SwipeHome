@@ -61,6 +61,53 @@ persistencia Firestore de la UI. Persistencia backend del aviso SELLER tras
 re-login sí se probó aparte en Auth/Firestore Emulator. En este árbol no existe
 el productor de confirmación US5 para aviso BUYER; ese evento queda no verificado.
 
+## US10.8 — recorrido vendedor-comprador
+
+Los flujos de componentes con Chromium cubren consulta de «Mis inmuebles»,
+edición/cancelación, validación, reintento, pausa/reactivación, filtros, retirada,
+propuestas, avisos y tarjeta antigua. Auth/API se sustituyen por fixtures en
+esta capa. Los viewports 390×844 y 1280×900 y acciones por teclado se emulan en
+Chromium de escritorio; no equivalen a probar hardware móvil.
+
+La causa UI del error 409 era su ubicación dentro de `.buyer-swipe-card`: ante
+un anuncio cerrado, el backend responde 409 y el refresh elimina esa tarjeta,
+desmontando también su alerta. `BuyerHome` ahora renderiza el mensaje en la
+región del explorador, fuera de la tarjeta; la regresión de componente y el E2E
+verifican que el alert permanece visible y que no se crea el interés.
+
+La ejecución única de `python -m qa.run --suite all` pasó componentes 24/24 y
+E2E 9/9; `npm test` pasó 39/39, lint y build correctos. Las pruebas de navegador
+usan Auth/Firestore Emulator y Azurite locales, o fixtures donde se indica; no
+se usaron servicios de producción ni dispositivos físicos. El resumen y los
+límites están en [frontend README](../frontend/README.md) y
+[resultado.md](../resultado.md).
+
+## US11.8 — recorrido completo de comunicación
+
+`/conversaciones` y `/conversaciones/{id}` están integradas con las rutas de
+match y notificaciones. El chat cancela las solicitudes de historial y envío al
+cambiar de conversación o salir; cada conversación se monta con su propio
+estado. Los mensajes anuncian estados pendiente/fallido/confirmado, el polling
+actualiza cada cinco segundos mientras la pestaña está visible y el contenido
+se renderiza como texto. Los avisos `MESSAGE` enlazan al detalle; el GET de
+conversación sigue siendo la comprobación de permisos del servidor.
+
+La suite `frontend/component/flows.spec.mjs` monta la SPA real en Chromium con
+Auth/API locales simulados. Sus ocho casos US11.8 verifican Buyer y Seller,
+envío/respuesta, polling, `before`, retry con el mismo UUID, notificación/404,
+cancelación al cambiar de chat, logout/re-login de ambos roles, expiración,
+HTML literal, teclado y viewports de 390×844 y 1280×900. La desconexión de envío
+y el polling retenido al cerrar sesión se inyectan en el harness; se comprueba
+el estado final de la UI y las solicitudes canceladas.
+
+Resultado verificado: suite Chromium **32/32**, `npm test` **42/42**, lint y
+build pasan. UI verificada con fixtures, no con Auth/Firestore reales desde el
+navegador. Los contratos backend, permisos, persistencia, secuencias e
+idempotencia de US11.7 ya se verificaron con Auth/Firestore Emulator; no se
+repitieron en US11.8. No se probó push, hardware móvil ni servicios reales.
+El informe por CA está en [frontend README](../frontend/README.md) y
+[resultado.md](../resultado.md).
+
 <details>
 <summary>Historial anterior a US4 (conservado como referencia)</summary>
 

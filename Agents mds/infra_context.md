@@ -95,7 +95,7 @@ producción: las suites de QA solo hablan con el proyecto demo
 | Frontend (React) | `npm test` (`tests/*.test.mjs`), lint y build. |
 | Integración (emuladores + Azurite) | `python -m qa.run --suite integration`: `BASE` más `properties.workflow_integration` con Auth, Firestore y Azurite. |
 | Componentes (Vite + Chromium) | `python -m qa.run --suite components`: `frontend/component/flows.spec.mjs` en Chrome headless. |
-| E2E (navegador) | `python -m qa.run --suite e2e`: `properties.workflow_e2e` y `properties.selection_e2e`. |
+| E2E (navegador) | `python -m qa.run --suite e2e`: `properties.workflow_e2e`, `properties.selection_e2e`, `accounts.auth_e2e` y `properties.management_e2e`. Cada caso de componentes dispone su propio BrowserContext; Azurite local valida limpieza de fotos retiradas. |
 | Docker (backend) | Construye la imagen, comprueba `/api/health` y el límite de 600 MB. |
 
 `backend/qa/run.py` es la única fuente de las etiquetas de cada suite y

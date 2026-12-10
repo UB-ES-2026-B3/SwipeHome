@@ -226,6 +226,15 @@ export function NotificationsPage() {
                         )}
                       </div>
                     )}
+                    {notification.type === 'MESSAGE' && notification.conversation_id && (
+                      <Link
+                        className="btn btn--ghost"
+                        to={`/conversaciones/${encodeURIComponent(notification.conversation_id)}`}
+                        aria-label="Abrir conversación"
+                      >
+                        Abrir conversación
+                      </Link>
+                    )}
                   </article>
                 </li>
               ))}
