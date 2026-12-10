@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { decideProperty, exploreProperties } from '../api/properties'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { PresentationProfileButton } from '../components/PresentationProfileButton'
 import { PropertyDetails, PropertyGallery } from '../components/PropertyDetails'
 import { SearchPreferencesForm } from '../components/SearchPreferencesForm'
 import { useAuth } from '../hooks/useAuth'
@@ -228,6 +229,7 @@ export function BuyerHome() {
               )}
               <div className="property-card__body">
                 <h2>{property.title}</h2>
+                <PresentationProfileButton uid={property.seller_id} name="el vendedor" />
                 <div className="property-card__actions">
                   <button type="button" className="swipe-btn swipe-btn--pass" onClick={() => handleDecision('PASS')}
                     disabled={decisionBusy} aria-label="No me interesa" title="No me interesa">✕</button>

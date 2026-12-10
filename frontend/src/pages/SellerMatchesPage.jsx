@@ -4,6 +4,7 @@ import { createProposal, decideCandidate, getActiveProperties, getConfirmedMatch
 import { clearProposalRequestId, createProposalRequestId, getProposalRequestId, proposalRequestKey } from '../api/proposalRequests'
 import { DashboardHeader } from '../components/DashboardHeader'
 import { OpenConversationButton } from '../components/OpenConversationButton'
+import { PresentationProfileButton } from '../components/PresentationProfileButton'
 import { PropertyDetails, PropertyGallery, PropertyPrice } from '../components/PropertyDetails'
 import { useAuth } from '../hooks/useAuth'
 
@@ -103,6 +104,7 @@ function MatchSection({ pending = false, propertyId, saving, onDecision, expireS
                 <div className="seller-matches__summary">
                   <h3>{buyer}</h3>
                 </div>
+                <PresentationProfileButton uid={item.buyer?.id} name={buyer} />
                 {pending && (
                   <div className="seller-matches__actions" role="group" aria-label={`Candidatura de ${buyer} para ${listing}`}>
                     <button className="btn btn--dark" type="button" disabled={saving || page.loading}

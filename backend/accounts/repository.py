@@ -811,7 +811,9 @@ def get_pending_listings(buyer_uid, *, limit, position=None, preferences=None):
         } if eligible else set()
         for snapshot, data in eligible:
             if decision_key(buyer_uid, snapshot.id) not in decisions:
-                records.append(listing_item(snapshot.id, data))
+                item = listing_item(snapshot.id, data)
+                item["seller_id"] = data["seller_uid"]
+                records.append(item)
                 if len(records) == limit:
                     break
         if len(snapshots) < batch_size:
@@ -1175,7 +1177,9 @@ def get_explorer_listing(buyer_uid, listing_id):
     preferences = get_search_preferences(buyer_uid)
     if not matches_preferences(data, preferences):
         return None
-    return listing_item(listing_id, data)
+    item = listing_item(listing_id, data)
+    item["seller_id"] = data["seller_uid"]
+    return item
 
 
 def _publication_event_id(listing_id):

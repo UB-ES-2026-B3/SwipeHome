@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getProposal, getProposals, resolveProposal } from '../api/properties'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { PresentationProfileButton } from '../components/PresentationProfileButton'
 import { PropertyDetails, PropertyGallery, PropertyPrice } from '../components/PropertyDetails'
 import { useAuth } from '../hooks/useAuth'
 
@@ -101,6 +102,7 @@ function ProposalCard({ proposal, expireSession, refreshEpoch }) {
               <div><dt>Recibida</dt><dd><time dateTime={detail.created_at}>{dateFormat.format(new Date(detail.created_at))}</time></dd></div>
               <div><dt>Estado</dt><dd>{statusLabels[detail.status] || detail.status}</dd></div>
             </dl>
+            <PresentationProfileButton uid={detail.seller?.id} name={detail.seller?.name || 'el vendedor'} />
             <div className="seller-matches__actions">
               <button type="button" className="btn btn--ghost uniform-action" aria-expanded={expanded} aria-controls={detailsId}
                 onClick={() => setExpanded(!expanded)}>{expanded ? 'Ocultar vivienda' : 'Ver vivienda'}</button>

@@ -7,6 +7,7 @@ import {
 } from '../api/conversations'
 import { createProposalRequestId } from '../api/proposalRequests'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { PresentationProfileButton } from '../components/PresentationProfileButton'
 import { useAuth } from '../hooks/useAuth'
 
 const messageDate = new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeStyle: 'short' })
@@ -302,6 +303,8 @@ export function ConversationPage() {
               <h1>{conversation.other_user?.name || 'Usuario no disponible'}</h1>
               <p>{conversation.inmueble?.title || 'Vivienda no disponible'}</p>
             </div>
+            <PresentationProfileButton uid={conversation.other_user?.id}
+              name={conversation.other_user?.name || 'la otra persona'} />
           </header>
         )}
         {error && (
