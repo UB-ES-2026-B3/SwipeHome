@@ -45,8 +45,10 @@ try {
   await seller.fill('#password', 'incorrecta')
   await seller.keyboardClick('Iniciar sesión')
   await seller.text('Email o contraseña incorrectos.')
+  await waitFor(async () => await seller.evaluate(() =>
+    !document.querySelector('form button[type=submit]')?.disabled), 'formulario de login disponible')
   await seller.fill('#password', input.newPassword)
-  await seller.keyboardClick('Iniciar sesión')
+  await seller.click('Iniciar sesión', 'form')
   await waitFor(async () => await pathOf(seller) === '/vendedor/inicio', 'login del Vendedor')
   await seller.text('Sin inmuebles publicados')
 

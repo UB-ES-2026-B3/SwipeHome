@@ -47,6 +47,7 @@ export function SellerPropertiesPage() {
   const [items, setItems] = useState([])
   const [status, setStatus] = useState('loading')
   const [error, setError] = useState('')
+  const [operationNotice, setOperationNotice] = useState('')
   const [filter, setFilter] = useState('ALL')
   const [page, setPage] = useState(1)
   const [busy, setBusy] = useState(false)
@@ -67,6 +68,7 @@ export function SellerPropertiesPage() {
       if (!Array.isArray(result.data?.items)) throw new Error('La respuesta de inmuebles no es válida.')
       setItems(result.data.items)
       setError('')
+      setOperationNotice('')
       setStatus('ready')
       return true
     } catch (failure) {
@@ -97,6 +99,7 @@ export function SellerPropertiesPage() {
     busyRef.current = true
     setBusy(true)
     setError('')
+    setOperationNotice('')
     try {
       const result = await request()
       if (!result.ok) {
@@ -110,7 +113,9 @@ export function SellerPropertiesPage() {
           !Number.isInteger(result.data?.version) || result.data.version <= property.version) {
         throw new Error('El servidor no confirmó el resultado de la operación. Actualiza la lista para comprobar el estado.')
       }
-      return await load()
+      const refreshed = await load()
+      if (!refreshed) setOperationNotice('La operación fue confirmada, pero no se pudo actualizar la lista.')
+      return refreshed
     } catch (failure) {
       setError(failure instanceof TypeError ? 'No hay conexión con el servidor. Inténtalo de nuevo.' : failure.message)
       return false
@@ -150,6 +155,7 @@ export function SellerPropertiesPage() {
         </label>
         {status === 'loading' && <p role="status">Cargando inmuebles…</p>}
         {error && <div className="seller-dashboard__message--error" role="alert">
+          {operationNotice && <p>{operationNotice}</p>}
           <p>{error}</p>
           <RefreshButton
             disabled={busy}

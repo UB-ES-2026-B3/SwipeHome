@@ -756,6 +756,8 @@ component('US 13.5 abrir una vivienda muestra su ficha y el perfil del vendedor'
     })],
   },
 }, async (tab) => {
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.buyer-swipe-card'))),
+    'vivienda cargada en el explorador')
   await tab.evaluate(() => document.querySelector('.buyer-swipe-card').click())
   await tab.text('Calle Mayor 1')
   await waitFor(async () => await tab.evaluate(() => location.pathname === '/inmuebles/home'),
