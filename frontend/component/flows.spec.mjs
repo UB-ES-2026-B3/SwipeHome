@@ -11,6 +11,7 @@ const mocks = new Map([
   ['../api/conversations', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/properties', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/notifications', fileURLToPath(new URL('./notifications.mock.mjs', import.meta.url))],
+  ['../api/presentation', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/auth', fileURLToPath(new URL('./auth.api.mock.mjs', import.meta.url))],
   ['../hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
   ['./hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
