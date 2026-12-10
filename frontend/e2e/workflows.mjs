@@ -60,7 +60,8 @@ async function matches() {
   await seller.click('Me interesa: Cuenta buyer, Piso para confirmar')
   await waitFor(() => seller.evaluate(() =>
     [...document.querySelectorAll('#seller-panel-confirmed:not([hidden]) li h3')]
-      .some((candidate) => candidate.textContent === 'Cuenta buyer')), 'comprador en Confirmados')
+      .some((candidate) => candidate.querySelector('.presentation-profile-identity__name')?.textContent.trim() === 'Cuenta buyer')),
+  'comprador en Confirmados')
   await open(buyer, buyerPath)
   await buyer.text('Piso para confirmar')
   await open(other, buyerPath)

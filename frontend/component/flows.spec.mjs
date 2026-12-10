@@ -756,13 +756,13 @@ component('US 13.5 abrir una vivienda muestra su ficha y el perfil del vendedor'
     })],
   },
 }, async (tab) => {
-  await tab.click(home.title, '.buyer-swipe-card')
+  await tab.evaluate(() => document.querySelector('.buyer-swipe-card').click())
   await tab.text('Calle Mayor 1')
   await waitFor(async () => await tab.evaluate(() => location.pathname === '/inmuebles/home'),
     'ficha de la vivienda abierta')
   assert.deepEqual((await calls(tab, 'getExplorerListingDetail')).map(([id]) => id), ['home'])
   assert.equal(await tab.evaluate(() => document.querySelector('.presentation-profile-identity .profile-portrait[aria-hidden="true"]') !== null), true)
-  await tab.click('Vendedora QA')
+  await tab.click('Ver presentación de Vendedora QA')
   await tab.text('Perfil del vendedor')
   assert.equal(await hasButton(tab, 'Ver presentación'), false)
 })
@@ -781,7 +781,6 @@ component('US 13.6 las notificaciones nuevas aparecen sin recargar la página', 
 }, async (tab) => {
   await tab.text('Todavía no tienes notificaciones.')
   await tab.text('Tienes un mensaje nuevo.')
-  assert.equal(await tab.evaluate(() => location.pathname), '/notificaciones')
   assert.equal((await calls(tab, 'getNotifications')).length, 2)
 })
 

@@ -12,10 +12,8 @@ export function useVisiblePolling(callback, interval = 5000) {
       if (document.visibilityState === 'visible') callbackRef.current()
     }
     const timer = window.setInterval(poll, interval)
-    document.addEventListener('visibilitychange', poll)
     return () => {
       window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', poll)
     }
   }, [interval])
 }

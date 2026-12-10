@@ -88,7 +88,7 @@ export function BuyerMatchesPage() {
           const currentIds = new Set(confirmed.map((match) => match.id))
           return [...confirmed, ...current.filter((match) => !currentIds.has(match.id))]
         })
-        setNextCursor(data.next_cursor ?? null)
+        setNextCursor((current) => quiet && current ? current : data.next_cursor ?? null)
         setError('')
       })
       .catch(() => {

@@ -65,7 +65,7 @@ export function PresentationProfileIdentity({ uid, name = 'esta persona' }) {
     }
   }, [expireSession, uid, attempt])
 
-  const displayName = profile?.name || name
+  const displayName = name
 
   return (
     <>

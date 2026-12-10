@@ -62,7 +62,7 @@ function MatchSection({ pending = false, active, propertyId, saving, onDecision,
           }
           return {
             items: updatedItems,
-            cursor: data.next_cursor ?? null,
+            cursor: quiet ? previous.cursor : data.next_cursor ?? null,
             loading: false,
             error: '',
           }

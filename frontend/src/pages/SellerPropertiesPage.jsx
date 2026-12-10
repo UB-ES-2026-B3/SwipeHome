@@ -153,7 +153,7 @@ export function SellerPropertiesPage() {
           <p>{error}</p>
           <RefreshButton
             disabled={busy}
-            label={status === 'error' ? 'Reintentar carga de inmuebles' : 'Actualizar lista de inmuebles'}
+            label={status === 'error' ? 'Reintentar' : 'Actualizar lista de inmuebles'}
             onClick={() => load()}
           />
         </div>}
