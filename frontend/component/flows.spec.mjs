@@ -751,20 +751,21 @@ component('US 13.5 abrir una vivienda muestra su ficha y el perfil del vendedor'
   replies: {
     exploreProperties: [success(page([{ ...home, seller_id: 'seller-uid' }]))],
     getExplorerListingDetail: [success({ ...home, seller_id: 'seller-uid' })],
-    getPresentation: [success({
-      id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: 'Perfil del vendedor', photo_url: null,
-    })],
+    getPresentation: [
+      success({ id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: 'Perfil del vendedor', photo_url: null }),
+      success({ id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: 'Perfil del vendedor', photo_url: null }),
+    ],
   },
 }, async (tab) => {
   await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.buyer-swipe-card'))),
     'vivienda cargada en el explorador')
   await tab.evaluate(() => document.querySelector('.buyer-swipe-card').click())
   await tab.text('Calle Mayor 1')
-  await waitFor(async () => await tab.evaluate(() => location.pathname === '/inmuebles/home'),
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.explorer-listing'))),
     'ficha de la vivienda abierta')
   assert.deepEqual((await calls(tab, 'getExplorerListingDetail')).map(([id]) => id), ['home'])
   assert.equal(await tab.evaluate(() => document.querySelector('.presentation-profile-identity .profile-portrait[aria-hidden="true"]') !== null), true)
-  await tab.click('Ver presentación de Vendedora QA')
+  await tab.click('Ver presentación de Vendedor')
   await tab.text('Perfil del vendedor')
   assert.equal(await hasButton(tab, 'Ver presentación'), false)
 })
