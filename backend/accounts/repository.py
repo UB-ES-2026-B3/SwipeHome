@@ -26,7 +26,7 @@ import hashlib
 import json
 import logging
 import threading
-from datetime import timezone
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -287,13 +287,8 @@ def _cleanup_uploaded(uploaded, protected_urls=None):
 
 def _cleanup_removed_blob(photo_url):
     try:
-        container = get_container_client()
-        blob_name = _blob_name_for_url(container, photo_url)
-        if not blob_name:
-            logger.info("No se elimina una fotografía externa al contenedor configurado.")
-            return
-        blob = container.get_blob_client(blob_name)
-        blob.delete_blob()
+        _delete_photo_blob(photo_url)
+        _mark_photo_cleanup_processed(photo_url)
     except Exception as cleanup_error:
         logger.warning(
             "No se pudo limpiar una fotografía retirada de la publicación %s (%s).",
@@ -308,8 +303,7 @@ def _queue_photo_cleanup(photo_url):
         return
     try:
         client = _selection_client()
-        key = decision_key(photo_url, "photo-cleanup")
-        client.collection(PHOTO_CLEANUP_COLLECTION).document(key).set({
+        _photo_cleanup_ref(client, photo_url).set({
             "photo_url": photo_url,
             "processed": False,
             "attempts": 0,
@@ -323,19 +317,52 @@ def _queue_photo_cleanup(photo_url):
         )
 
 
+def _photo_cleanup_ref(client, photo_url):
+    key = decision_key(photo_url, "photo-cleanup")
+    return client.collection(PHOTO_CLEANUP_COLLECTION).document(key)
+
+
+def _stage_photo_cleanup(transaction, client, photo_url):
+    transaction.set(_photo_cleanup_ref(client, photo_url), {
+        "photo_url": photo_url,
+        "processed": False,
+        "attempts": 0,
+        "created_at": firestore.SERVER_TIMESTAMP,
+        "updated_at": firestore.SERVER_TIMESTAMP,
+    }, merge=True)
+
+
+def _mark_photo_cleanup_processed(photo_url):
+    if not photo_url:
+        return
+    try:
+        _photo_cleanup_ref(_selection_client(), photo_url).set({
+            "photo_url": photo_url,
+            "processed": True,
+            "updated_at": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+    except Exception as cleanup_error:
+        logger.warning(
+            "No se pudo confirmar la limpieza de una fotografía retirada (%s).",
+            type(cleanup_error).__name__,
+        )
+
+
 def process_photo_cleanup(*, limit=100):
     """Reintenta limpiezas pendientes sin borrar fotos aún referenciadas."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
     client = _selection_client()
     processed = 0
     query = client.collection(PHOTO_CLEANUP_COLLECTION).where(
-        "processed", "==", False
+        filter=FieldFilter("processed", "==", False)
     ).limit(limit)
     for snapshot in query.stream():
         data = snapshot.to_dict() or {}
         photo_url = data.get("photo_url")
         try:
             references = list(_listings().where(
-                "photos", "array_contains", photo_url
+                filter=FieldFilter("photos", "array_contains", photo_url)
             ).limit(1).stream()) if photo_url else []
             if "profile_key" in data:
                 _delete_unreferenced_profile_photo(data["profile_uid"], data["profile_key"])
@@ -374,7 +401,9 @@ def _delete_photo_blob(photo_url):
     blob_name = _blob_name_for_url(container, photo_url)
     if not blob_name:
         return
-    container.get_blob_client(blob_name).delete_blob()
+    blob = container.get_blob_client(blob_name)
+    if blob.exists():
+        blob.delete_blob()
 
 
 def _blob_name_for_url(container, photo_url):
@@ -385,7 +414,7 @@ def _blob_name_for_url(container, photo_url):
     if not isinstance(container_url, str) or not container_url:
         return None
     configured = urlsplit(container_url)
-    expected_path = f"/{container.container_name}/"
+    expected_path = f"{configured.path.rstrip('/')}/"
     if parsed.scheme != configured.scheme or parsed.netloc != configured.netloc:
         return None
     if not parsed.path.startswith(expected_path):
@@ -782,7 +811,9 @@ def get_pending_listings(buyer_uid, *, limit, position=None, preferences=None):
         } if eligible else set()
         for snapshot, data in eligible:
             if decision_key(buyer_uid, snapshot.id) not in decisions:
-                records.append(listing_item(snapshot.id, data))
+                item = listing_item(snapshot.id, data)
+                item["seller_id"] = data["seller_uid"]
+                records.append(item)
                 if len(records) == limit:
                     break
         if len(snapshots) < batch_size:
@@ -1146,7 +1177,9 @@ def get_explorer_listing(buyer_uid, listing_id):
     preferences = get_search_preferences(buyer_uid)
     if not matches_preferences(data, preferences):
         return None
-    return listing_item(listing_id, data)
+    item = listing_item(listing_id, data)
+    item["seller_id"] = data["seller_uid"]
+    return item
 
 
 def _publication_event_id(listing_id):
@@ -1911,11 +1944,11 @@ def update_listing_full(
     new_photo_urls = []
     if new_photos:
         container = get_container_client()
-        for photo in new_photos:
-            name = f"{seller_uid}/{uuid4().hex}"
-            blob = container.get_blob_client(name)
-            uploaded_blobs.append(blob)
-            try:
+        try:
+            for photo in new_photos:
+                name = f"{seller_uid}/{uuid4().hex}"
+                blob = container.get_blob_client(name)
+                uploaded_blobs.append(blob)
                 photo.seek(0)
                 blob.upload_blob(
                     photo,
@@ -1924,9 +1957,9 @@ def update_listing_full(
                     content_settings=ContentSettings(content_type=photo.content_type),
                 )
                 new_photo_urls.append(blob.url)
-            except Exception:
-                _cleanup_uploaded(uploaded_blobs)
-                raise
+        except Exception:
+            _cleanup_uploaded(uploaded_blobs)
+            raise
 
     client = _selection_client()
     removed_photos = []
@@ -1976,12 +2009,15 @@ def update_listing_full(
             **{field: values[field] for field in field_names},
             "photos": final_photos,
             "version": new_version,
-            "updated_at": firestore.SERVER_TIMESTAMP,
+            "updated_at": datetime.now(timezone.utc),
         }
         tx.update(ref, update_data)
+        for photo_url in set(removed_photos):
+            _stage_photo_cleanup(tx, client, photo_url)
+        return {**listing, **update_data}
 
     try:
-        _run_selection_transaction(client, write)
+        updated_listing = _run_selection_transaction(client, write)
     except Exception:
         try:
             persisted = get_listing(listing_id)
@@ -2002,7 +2038,7 @@ def update_listing_full(
     for p in removed_photos:
         _cleanup_removed_blob(p)
 
-    return get_listing(listing_id)
+    return updated_listing
 
 
 CONVERSATIONS_COLLECTION = "conversations"

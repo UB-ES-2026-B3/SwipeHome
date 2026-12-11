@@ -24,7 +24,10 @@ function harness({ user, response = { ok: true, status: 201, data: { id: 'listin
       return { ok: response.ok, status: response.status, json: async () => response.data }
     },
   })
-  vm.runInContext(source + '\nthis.api = { publishProperty, getMyProperties, getPropertyForEditing, savePropertyEdit, changePropertyAvailability, exploreProperties, decideProperty, getConfirmedMatches, getPendingCandidates, decideCandidate, getProposals, getProposal, createProposal, resolveProposal, getSearchPreferences, saveSearchPreferences, resetSearchPreferences, getFilterOptions };', context)
+  vm.runInContext(
+    source + '\nthis.api = { publishProperty, getMyProperties, getPropertyForEditing, savePropertyEdit, changePropertyAvailability, exploreProperties, getExplorerListingDetail, decideProperty, getConfirmedMatches, getPendingCandidates, decideCandidate, getProposals, getProposal, createProposal, resolveProposal, getSearchPreferences, saveSearchPreferences, resetSearchPreferences, getFilterOptions };',
+    context,
+  )
   return { api: context.api, calls, auth }
 }
 
@@ -136,6 +139,18 @@ test('explores with the cursor-based US4 API contract', async () => {
   assert.equal(calls[0][0], '/api/inmuebles/explorar?limit=20&cursor=opaque+cursor%2Fwith+spaces')
   assert.equal(calls[1][0], '/api/inmuebles/explorar?limit=20')
   assert.match(calls[0][1].headers.Authorization, /^Bearer /)
+})
+
+test('loads one property from the authenticated buyer explorer', async () => {
+  const { api, calls } = harness()
+  const { signal } = new AbortController()
+
+  await api.getExplorerListingDetail('home/one', signal)
+
+  assert.equal(calls[0][0], '/api/inmuebles/home%2Fone/exploracion')
+  assert.equal(calls[0][1].method, 'GET')
+  assert.equal(calls[0][1].signal, signal)
+  assert.equal(calls[0][1].headers.Authorization, 'Bearer firebase-id-token')
 })
 
 test('reads confirmed matches with authentication and an opaque pagination cursor', async () => {
