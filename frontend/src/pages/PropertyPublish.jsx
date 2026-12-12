@@ -231,7 +231,7 @@ export function PropertyPublish({ property = null }) {
         <button type="button" className="btn btn--ghost uniform-action dashboard-back-link property-page__back"
           disabled={submitting || processingPhotos || loadingCurrent}
           onClick={() => navigate(editing ? '/vendedor/inmuebles' : '/vendedor/inicio')}>
-          {editing ? 'Cancelar y volver a mis inmuebles' : 'Volver al inicio'}
+          <span aria-hidden="true">&larr;</span> Volver al inicio
         </button>
         <h1 className="property-page__title">{editing ? 'Editar inmueble' : 'Publicar inmueble'}</h1>
         <p className="property-page__subtitle">Completa los datos y añade fotografías del inmueble.</p>

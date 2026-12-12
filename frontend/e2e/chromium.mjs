@@ -59,6 +59,7 @@ export async function startChromium(executable) {
     const pending = new Map()
     const tabs = []
     const exceptions = new Map()
+    const confirmations = new Map()
     let sequence = 0
     socket.addEventListener('message', ({ data }) => {
       const { id, result, error, sessionId, method, params } = JSON.parse(data)
@@ -69,6 +70,7 @@ export async function startChromium(executable) {
         if (recent.length > 10) recent.shift()
       }
       if (method === 'Page.javascriptDialogOpening' && params.type === 'confirm') {
+        confirmations.get(sessionId)?.push(params.message)
         call('Page.handleJavaScriptDialog', { accept: true }, sessionId).catch((failure) => {
           exceptions.get(sessionId)?.push(failure.message)
         })
@@ -106,7 +108,9 @@ export async function startChromium(executable) {
       const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true })
       const send = (method, params) => call(method, params, sessionId)
       const errors = []
+      const dialogMessages = []
       exceptions.set(sessionId, errors)
+      confirmations.set(sessionId, dialogMessages)
       await send('Runtime.enable')
       await send('Page.enable')
       await send('Network.enable')
@@ -157,7 +161,7 @@ export async function startChromium(executable) {
       }
 
       async function keyboardClick(label) {
-        for (let tabIndex = 0; tabIndex < 25; tabIndex++) {
+        for (let tabIndex = 0; tabIndex < 50; tabIndex++) {
           await key('Tab', 9)
           if (await evaluate((expected) => {
             const node = document.activeElement
@@ -183,7 +187,14 @@ export async function startChromium(executable) {
         if (value) await send('Input.insertText', { text: value })
       }
 
-      const page = { send, evaluate, navigate, text, click, keyboardClick, fill, key, errors }
+      const page = {
+        send, evaluate, navigate, text, click, keyboardClick, fill, key, errors, confirmations: dialogMessages,
+        close: async () => {
+          exceptions.delete(sessionId)
+          confirmations.delete(sessionId)
+          await call('Target.disposeBrowserContext', { browserContextId })
+        },
+      }
       tabs.push(page)
       return page
     }

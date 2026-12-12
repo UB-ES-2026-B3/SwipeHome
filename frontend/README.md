@@ -143,7 +143,7 @@ persistido, pero su creación por US5 queda no verificada. La persistencia del
 aviso de interés al SELLER sí se comprobó con Auth/Firestore Emulator en
 backend, incluyendo cierre y nuevo inicio de sesión.
 
-## Mensajes (US11.1-2)
+## Mensajes (US11.1-8)
 
 Compradores y Vendedores autenticados acceden a `/conversaciones` desde la
 navegación principal. Los matches confirmados muestran «Enviar mensaje», que
@@ -154,6 +154,49 @@ identificador de cliente estable para reintentos y se consultan novedades cada
 cinco segundos solo mientras la pestaña está visible. Las llamadas usan el ID
 token Firebase y respuestas privadas `no-store`; la autorización definitiva
 la aplica el backend.
+
+### Verificación US11.8 — recorrido del chat
+
+Los tests de navegador instrumentado montan la SPA real en Chromium y sustituyen
+Auth/API por fixtures locales. Cubren acceso desde match, listado de ambos
+roles, envío/respuesta, polling real de cinco segundos, paginación anterior,
+estados de envío, retry tras desconexión simulada, enlace de notificación,
+respuesta 404 de permisos, cambio de chat, logout/re-login de Buyer y Seller,
+expiración de sesión, contenido HTML mostrado como texto, teclado y viewports
+390×844 y 1280×900. La prueba de logout retiene una petición de polling,
+comprueba su `AbortSignal` y que no se inicien más consultas después de cerrar
+sesión. Estas pruebas no conectan el navegador a Firebase/Firestore ni al
+backend real.
+
+| CA | Evidencia | Resultado y límite |
+|---|---|---|
+| CA-01 | `US 11.8 comprador abre el chat desde un match y el contenido HTML se presenta como texto` | **Pasa con mocks:** match confirmado abre la conversación devuelta por API. |
+| CA-02 | `US 11.8 vendedor consulta el chat, carga historial anterior y responde con teclado`; logout/re-login de ambos roles | **Pasa con mocks:** muestra interlocutor, vivienda y conversación propia; no es una consulta de UI a Firestore. |
+| CA-03 | `US 11.8 vendedor consulta el chat...` | **Pasa con mocks:** el envío válido se muestra como confirmado. |
+| CA-04 | `US 11.8 recibe mensajes nuevos por actualización periódica sin perder los recientes` | **Pasa con mocks:** el sondeo de cinco segundos incorpora novedades y conserva el historial cargado. No prueba push. |
+| CA-05 | `US 11.8 vendedor consulta el chat...`; `US 11.8 cerrar sesión limpia el chat...` | **Pasa con mocks:** cursor anterior conserva mensajes recientes y Buyer/Seller recuperan el chat tras re-login. La persistencia real ya fue comprobada por las pruebas backend de US11.7 con emuladores; no se repitieron aquí. |
+| CA-06 | `US 11.8 el enlace de notificación abre la conversación indicada y respeta el 404 de permisos` | **Pasa con mocks:** el detalle 404 no revela historial; las pruebas backend US11.7 verifican autorización con Auth/Firestore Emulator. |
+| CA-07 | `US 11.8 comprador abre el chat...`; pruebas de contrato backend US11.7 | **Pasa con mocks/emuladores:** UI deshabilita enviar vacío o >2000 caracteres; los tipos inválidos y respuesta 400 se cubren en backend. |
+| CA-08 | `US 11.8 el enlace de notificación...`; pruebas de avisos US11.7 | **Pasa con mocks/emuladores:** aviso abre el ID de conversación indicado; idempotencia y ausencia de duplicados se verificaron en Firestore Emulator en US11.7. |
+| CA-09 | `US 11.8 cambiar de chat aborta la carga anterior y no mezcla los mensajes`; `US 11.8 recibe mensajes nuevos...` | **Pasa con mocks:** IDs/rutas aislados y secuencias en orden; separación persistente entre viviendas se verificó en backend US11.7. |
+| CA-10 | `US 11.8 conserva el texto y el identificador de cliente al reintentar un envío fallido`; `US 11.8 cerrar sesión limpia el chat...` | **Pasa con fallo de red simulado:** conserva texto/UUID al retry, evita duplicado visual y cancela el polling al logout. No simula una caída de red física. |
+
+Verificación final: `node --test component/flows.spec.mjs` **32/32**;
+`npm test` **42/42**; `npm run lint` y `npm run build` pasan. Para repetir
+los flujos de Chromium desde `frontend/`, establecer antes el ejecutable local:
+
+```powershell
+$env:SWIPEHOME_E2E_CHROME = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+node --test component/flows.spec.mjs
+npm test
+npm run lint
+npm run build
+```
+
+El responsive y teclado se comprobaron en Chrome de escritorio con viewports
+emulados, no en hardware móvil. No se usaron servicios ni credenciales de
+producción. La validación backend de US11.7 está registrada en
+[README backend](../backend/README.md) y [resultado.md](../resultado.md).
 
 ## Integración US6
 
@@ -201,3 +244,54 @@ interceptaron con fixtures. Se comprobó:
 El backend de US6.8 ya verificó aparte persistencia, duplicados concurrentes,
 cambio de contraseña y revocación con Auth/Firestore Emulator. No se desplegó
 Firebase ni se probó en producción en esta US.
+
+## Verificación US10.8 — recorrido de gestión de inmuebles
+
+El recorrido de Chromium abre las páginas reales de la SPA con el transporte de
+Auth/API sustituido por fixtures locales; no usa Firebase ni Azure desde el
+navegador. `Journey` recorre vendedor, edición, explorador, filtros, matches y
+notificaciones. Reconsulta la lista después de guardar/transicionar, comprueba
+la cancelación de retirada, y prueba teclado y viewports 390×844 y 1280×900.
+La reconsulta visual usa fixtures; la persistencia en Firestore se verifica por
+separado con la suite backend y los datos de imagen con mocks de Azure Blob.
+
+Desde `frontend/`, ejecutar los flujos de navegador requiere Chromium local:
+
+```powershell
+$env:SWIPEHOME_E2E_CHROME = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+node --test component/flows.spec.mjs
+npm test
+npm run lint
+npm run build
+```
+
+| CA | Prueba y método | Resultado y límite |
+|---|---|---|
+| CA-01 | `US10.8 recorrido vendedor-comprador persiste, filtra y comunica estados` consulta «Mis inmuebles»; `test_ca01_my_listings_query_isolation_and_actions` verifica propietario y disponibilidad en Firestore Emulator. | **Pasa con mocks/emulador.** UI con auth/API mock; identidad/aislamiento comprobados en backend, no en sesión real de navegador. |
+| CA-02 | El flujo edita título, localidad y precio y vuelve a consultar la lista; `test_ca02_ca03_edit_listing_data_and_photos` guarda y relee los datos. | **Pasa con mocks/emulador.** La UI reconsulta fixture; la persistencia real de cliente se limita a Firestore Emulator. |
+| CA-03 | El flujo añade/reordena fotos; `test_ca02_ca03_edit_listing_data_and_photos`, `test_edit_http_saves_interleaved_photos`, `test_invalid_multipart_photo_preserves_existing_listing` y el E2E `test_seller_edits_photos_and_coordinates_lifecycle_with_buyers`. | **Pasa con mocks/Azurite local:** el E2E confirma que el blob retirado ya no existe. Azure real no probado. |
+| CA-04 | El flujo pausa y muestra explorador vacío, reactiva y aplica filtros; `test_ca04_pause_and_reactivate` cubre disponibilidad, filtros y valoraciones previas. | **Pasa con mocks/emulador.** La elegibilidad de Compradores la garantiza y verifica el backend, no un servicio real desde el navegador. |
+| CA-05 | El flujo cancela y confirma retirada, ve el cierre en matches y el aviso; `test_ca05_withdraw_listing_and_notifications` comprueba historial e idempotencia de avisos. | **Pasa con mocks/emulador.** Aviso renderizado desde fixture; persistencia y ausencia de duplicados en Firestore Emulator. |
+| CA-06 | `US 10.2 anuncio cerrado no se puede editar`, `US 10.2 bloqueo por propuesta o cierre` y `test_ca06_pending_selection_proposal_blocks_edition_and_availability`. | **Pasa con mocks/emulador.** Restricciones visuales mockeadas; bloqueo de negocio probado en Firestore Emulator. |
+| CA-07 | `test_ca01_my_listings_query_isolation_and_actions` consulta/edita anuncios propios y ajenos; el flujo muestra el listado del vendedor. | **Pasa con mocks/emulador.** Auth del navegador mockeada; el backend verifica el 404 de otra cuenta. |
+| CA-08 | Flujos de validación/error/reintento y `US10.8 tarjeta antigua no registra interés tras cierre`; `test_patch_rejects_invalid_values_for_every_editable_field` y `test_concurrent_edits_with_same_version_do_not_overwrite_silently`. | **Pasa con fixtures/emulador:** la API rechaza tarjeta antigua sin crear swipe y el 409 permanece visible tras desaparecer la tarjeta. |
+| CA-09 | `test_ca09_multipart_photo_edition_and_cleanup`, pruebas de fallos inyectados y E2E con Azurite. | **Pasa con mock/emuladores locales:** blob retirado ausente y cola procesada con `attempts=0`. No se usaron servicios reales. |
+
+La causa del borrado omitido era que el backend asumía una URL sin prefijo de
+cuenta, mientras Azurite incluye `/<account>/` delante de `/<container>/`.
+`_blob_name_for_url` ahora usa la ruta de `container.url`; una prueba unitaria
+verifica extracción correcta y rechazo de hosts ajenos. El E2E prueba la
+ausencia real del blob y el estado de la cola.
+
+El alert 409 estaba dentro de la tarjeta retirada por el refresh. `BuyerHome`
+lo presenta ahora fuera de la tarjeta; los tests de componente/E2E confirman
+mensaje visible y ningún interés nuevo.
+
+Verificación final ejecutada una vez con `python -m qa.run --suite all`:
+componentes 24/24, E2E 9/9, integración 290/290, tests Node 39/39 y unitarias
+Django 286 descubiertas (188 pasaron, 98 omitidas sin emuladores). Lint, build
+y `git diff --check` pasan. Auth/Firestore Emulator y Azurite son locales; no
+se usaron credenciales/servicios de producción ni hardware móvil físico. Azure
+real no se probó, no se cambiaron dependencias y `npm audit` no se ejecutó.
+Detalle por CA: [resultado.md](../resultado.md) y
+[docs/TESTING.md](../docs/TESTING.md).

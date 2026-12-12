@@ -1,23 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { decideProperty, exploreProperties } from '../api/properties'
+import { useNavigate } from 'react-router-dom'
+import { decideProperty, exploreProperties, getExplorerListingDetail } from '../api/properties'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { IconHeart } from '../components/IconHeart'
+import { PresentationProfileIdentity } from '../components/PresentationProfileIdentity'
 import { PropertyDetails, PropertyGallery } from '../components/PropertyDetails'
+import { RefreshButton } from '../components/RefreshButton'
 import { SearchPreferencesForm } from '../components/SearchPreferencesForm'
 import { useAuth } from '../hooks/useAuth'
+import { useVisiblePolling } from '../hooks/useVisiblePolling'
 
 const SWIPE_THRESHOLD = 72
 const INTERACTIVE = 'button, a, input, select, textarea'
 
-function IconHeart() {
-  return (
-    <svg className="icon-heart" viewBox="0 0 24 22" fill="currentColor" aria-hidden="true">
-      <path d="M12 21C9.8 18.9 2 13.7 2 7.2C2 3.8 4.8 1 8.2 1C10.1 1 11.6 2 12 3.2C12.4 2 13.9 1 15.8 1C19.2 1 22 3.8 22 7.2C22 13.7 14.2 18.9 12 21Z" />
-    </svg>
-  )
-}
-
 export function BuyerHome() {
   const { expireSession } = useAuth()
+  const navigate = useNavigate()
   const [properties, setProperties] = useState([])
   const [status, setStatus] = useState('loading')
   const [error, setError] = useState('')
@@ -29,10 +27,15 @@ export function BuyerHome() {
   const [preferencesOpen, setPreferencesOpen] = useState(false)
   const pointer = useRef(null)
   const decisionLock = useRef(false)
+  const propertyRefreshLock = useRef(false)
   const loadingLock = useRef(false)
   const nextCursor = useRef(null)
 
   const property = properties[0]
+
+  function openProperty() {
+    if (property) navigate(`/inmuebles/${encodeURIComponent(property.id)}`)
+  }
 
   const loadProperties = useCallback(async (reset = false, showLoading = true) => {
     if (loadingLock.current) return
@@ -64,6 +67,39 @@ export function BuyerHome() {
       loadingLock.current = false
     }
   }, [expireSession])
+
+  const refreshCurrentProperty = useCallback(async () => {
+    if (preferencesOpen || decisionLock.current || propertyRefreshLock.current || status === 'loading') return
+    if (status === 'error' || !property) {
+      await loadProperties(true, false)
+      return
+    }
+
+    propertyRefreshLock.current = true
+    try {
+      const result = await getExplorerListingDetail(property.id)
+      if (result.status === 401) {
+        await expireSession()
+        return
+      }
+      if (result.status === 404) {
+        setProperties((current) => current[0]?.id === property.id ? current.slice(1) : current)
+        if (properties.length === 1 && nextCursor.current) await loadProperties(false, false)
+        return
+      }
+      if (!result.ok || result.data?.id !== property.id) {
+        throw new Error(result.data?.error?.message || result.data?.error || 'No se pudo actualizar la vivienda.')
+      }
+      setProperties((current) => current[0]?.id === property.id ? [result.data, ...current.slice(1)] : current)
+      setDecisionError((current) => current.startsWith('No se pudo actualizar') ? '' : current)
+    } catch (failure) {
+      setDecisionError(failure.message || 'No se pudo actualizar la vivienda. Inténtalo de nuevo.')
+    } finally {
+      propertyRefreshLock.current = false
+    }
+  }, [expireSession, loadProperties, preferencesOpen, properties.length, property, status])
+
+  useVisiblePolling(() => refreshCurrentProperty())
 
   useEffect(() => {
     const task = window.setTimeout(() => loadProperties(true, false), 0)
@@ -183,6 +219,15 @@ export function BuyerHome() {
             Filtros
           </button>
         </div>
+        {decisionError && (
+          <div className="property-explorer__message property-explorer__message--error" role="alert">
+            <p>{decisionError}</p>
+            {retryDecision && (
+              <button type="button" className="btn btn--ghost" onClick={() => handleDecision(retryDecision)}
+                disabled={decisionBusy}>Reintentar</button>
+            )}
+          </div>
+        )}
         {status === 'loading' && <p className="property-explorer__message">Cargando viviendas…</p>}
         {status === 'error' && (
           <div className="property-explorer__message property-explorer__message--error" role="alert">
@@ -193,7 +238,7 @@ export function BuyerHome() {
         {status === 'ready' && !property && (
           <div className="property-explorer__message">
             <p>{'No hay más viviendas por explorar.'}</p>
-            <button type="button" className="btn btn--ghost" onClick={() => loadProperties(true)}>Actualizar</button>
+            <RefreshButton label="Actualizar viviendas" onClick={() => loadProperties(true)} />
           </div>
         )}
         {status === 'ready' && property && (
@@ -202,7 +247,16 @@ export function BuyerHome() {
               className={`property-card buyer-swipe-card${dragging ? ' buyer-swipe-card--dragging' : ''}`}
               style={{ '--swipe-offset': `${offset}px`, '--swipe-angle': `${offset / 14}deg` }}
               tabIndex={0}
-              aria-label="Vivienda. Usa las flechas izquierda y derecha para descartar o mostrar interés."
+              aria-label="Vivienda. Pulsa para ver los detalles o usa las flechas izquierda y derecha para descartar o mostrar interés."
+              onClick={(event) => {
+                if (!event.target.closest('button, a, input, select, textarea, summary')) openProperty()
+              }}
+              onKeyDown={(event) => {
+                if ((event.key === 'Enter' || event.key === ' ') && event.target === event.currentTarget) {
+                  event.preventDefault()
+                  openProperty()
+                }
+              }}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
@@ -218,16 +272,8 @@ export function BuyerHome() {
                 </span>
               )}
               <div className="property-card__body">
-                {decisionError && (
-                  <div className="property-card__error" role="alert">
-                    <p>{decisionError}</p>
-                    {retryDecision && (
-                      <button type="button" className="btn btn--ghost" onClick={() => handleDecision(retryDecision)}
-                        disabled={decisionBusy}>Reintentar</button>
-                    )}
-                  </div>
-                )}
                 <h2>{property.title}</h2>
+                <PresentationProfileIdentity uid={property.seller_id} name={property.seller_name || 'Vendedor'} />
                 <div className="property-card__actions">
                   <button type="button" className="swipe-btn swipe-btn--pass" onClick={() => handleDecision('PASS')}
                     disabled={decisionBusy} aria-label="No me interesa" title="No me interesa">✕</button>

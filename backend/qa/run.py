@@ -25,6 +25,8 @@ FIRESTORE = "properties.test_firestore.FirestoreDecisionTests"
 SELECTION = "properties.test_selection.SelectionIntegrationTests"
 BROWSER = "properties.workflow_e2e.WorkflowBrowserTests"
 SELECTION_BROWSER = "properties.selection_e2e.SelectionBrowserTests"
+AUTH_BROWSER = "accounts.auth_e2e.AuthenticationBrowserTests"
+MANAGEMENT_BROWSER = "properties.management_e2e.ManagementBrowserTests"
 STORIES = {
     "5.8": ([MATCH_API], [FIRESTORE, WORKFLOW + ".test_publication_azurite_photos_survive_confirmed_match",
                          WORKFLOW + ".test_failed_firestore_publication_compensates_real_blobs"],
@@ -38,6 +40,9 @@ STORIES = {
     "9.7": ([], [SELECTION, WORKFLOW + ".test_pending_proposal_on_another_home_stays_private_after_acceptance"],
             [BROWSER + ".test_two_homes_keep_independent_proposal_status"]),
     "9.8": ([], [SELECTION], [SELECTION_BROWSER]),
+    "10.8": (["properties.test_management.ManagementHttpTests"],
+             ["properties.test_management.ManagementFirestoreTests"],
+             [MANAGEMENT_BROWSER]),
 }
 
 
@@ -190,7 +195,9 @@ def main():
             labels = [args.test] if args.test else focused[1] if focused else [*BASE, WORKFLOW]
             django(labels)
         if args.suite in {"e2e", "all"}:
-            labels = [args.test] if args.test else focused[2] if focused else [BROWSER, SELECTION_BROWSER]
+            labels = [args.test] if args.test else focused[2] if focused else [
+                BROWSER, SELECTION_BROWSER, AUTH_BROWSER, MANAGEMENT_BROWSER,
+            ]
             django(labels)
 
 

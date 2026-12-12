@@ -2,9 +2,12 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getConfirmedMatches } from '../api/properties'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { RefreshButton } from '../components/RefreshButton'
 import { OpenConversationButton } from '../components/OpenConversationButton'
+import { PresentationProfileIdentity } from '../components/PresentationProfileIdentity'
 import { PropertyDetails, PropertyPrice } from '../components/PropertyDetails'
 import { useAuth } from '../hooks/useAuth'
+import { useVisiblePolling } from '../hooks/useVisiblePolling'
 
 const confirmationDate = new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium' })
 
@@ -31,7 +34,9 @@ function MatchCard({ match }) {
         {property.availability === 'CLOSED' && <p className="property-availability">Anuncio cerrado{property.closure_reason ? ` · ${property.closure_reason}` : ''}</p>}
         {property.availability === 'PAUSED' && <p className="property-availability">Anuncio pausado</p>}
         <dl className="buyer-matches__metadata">
-          <div><dt>Vendedor</dt><dd>{match.seller?.name || 'No disponible'}</dd></div>
+          <div><dt>Vendedor</dt><dd>
+            <PresentationProfileIdentity uid={match.seller?.id} name={match.seller?.name || 'No disponible'} />
+          </dd></div>
           <div><dt>Confirmado el</dt><dd>
             <time dateTime={match.confirmed_at}>{confirmationDate.format(new Date(match.confirmed_at))}</time>
           </dd></div>
@@ -61,7 +66,7 @@ export function BuyerMatchesPage() {
   const [error, setError] = useState('')
   const request = useRef(null)
 
-  const loadMatches = useCallback((cursor) => {
+  const loadMatches = useCallback((cursor, quiet = false) => {
     if (request.current) return
     const controller = new AbortController()
     request.current = controller
@@ -77,8 +82,14 @@ export function BuyerMatchesPage() {
           return
         }
         const confirmed = data.items.filter((match) => match.status === 'CONFIRMED')
-        setMatches((current) => cursor ? [...current, ...confirmed] : confirmed)
-        setNextCursor(data.next_cursor ?? null)
+        setMatches((current) => {
+          if (cursor) return [...current, ...confirmed]
+          if (!quiet) return confirmed
+          const currentIds = new Set(confirmed.map((match) => match.id))
+          return [...confirmed, ...current.filter((match) => !currentIds.has(match.id))]
+        })
+        setNextCursor((current) => quiet && current ? current : data.next_cursor ?? null)
+        setError('')
       })
       .catch(() => {
         if (!controller.signal.aborted) setError('No hay conexión con el servidor.')
@@ -111,6 +122,8 @@ export function BuyerMatchesPage() {
     }
   }, [loadMatches])
 
+  useVisiblePolling(() => loadMatches(null, true))
+
   return (
     <main className="home-page home-page--buyer">
       <DashboardHeader />
@@ -122,7 +135,7 @@ export function BuyerMatchesPage() {
           <h1 className="home-page__title">Mis matches</h1>
           <div className="buyer-matches__actions">
             <Link className="btn btn--ghost" to="/comprador/propuestas">Propuestas recibidas</Link>
-            <button type="button" className="btn btn--ghost" disabled={loading} onClick={refreshMatches}>Actualizar</button>
+            <RefreshButton label="Actualizar matches" disabled={loading} onClick={refreshMatches} />
           </div>
         </div>
         {matches.length > 0 && (

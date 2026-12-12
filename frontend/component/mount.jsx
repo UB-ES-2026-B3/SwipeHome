@@ -7,13 +7,14 @@ import { SearchPreferencesForm } from '../src/components/SearchPreferencesForm'
 import { BuyerHome } from '../src/pages/BuyerHome'
 import { BuyerMatchesPage } from '../src/pages/BuyerMatchesPage'
 import { BuyerProposalsPage } from '../src/pages/BuyerProposalsPage'
+import App from '../src/App'
+import { Journey } from './journey.jsx'
 import '../src/index.css'
 
-const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage }
+const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage, Journey, App }
 const root = createRoot(document.getElementById('root'))
 const deferred = new Map()
-const logout = async () => true
-window.confirm = (message) => { window.qa.confirmations.push(message); return true }
+window.confirm = (message) => { window.qa.confirmations.push(message); return window.qa.confirmResult }
 
 window.qa = {
   calls: [],
@@ -21,26 +22,63 @@ window.qa = {
   unexpected: [],
   replies: {},
   auth: null,
+  currentMount: null,
+  logoutCount: 0,
+  expireCount: 0,
+  render() {
+    const { name, options } = this.currentMount
+    const Component = components[name]
+    root.render(
+      <MemoryRouter key={this.mountCount} initialEntries={[options.path || '/']}>
+        {name === 'App' ? <Component /> : (
+          <Routes>
+            {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles/:propertyId/editar" element={<Component />} />}
+            {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles" element={<p>Lista de inmuebles</p>} />}
+            <Route path="*" element={<Component />} />
+          </Routes>
+        )}
+      </MemoryRouter>,
+    )
+  },
   mount(name, options) {
     this.replies = options.replies
     this.calls = []
     this.confirmations = []
     this.unexpected = []
-    this.auth = { user: { name: 'Cuenta de prueba', uid: 'fixture', role: options.role || 'BUYER' }, logout, expireSession: logout }
-    const Component = components[name]
-    root.render(
-      <MemoryRouter initialEntries={[options.path || '/']}>
-        <Routes>
-          {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles/:propertyId/editar" element={<Component />} />}
-          {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles" element={<p>Lista de inmuebles</p>} />}
-          <Route path="*" element={<Component />} />
-        </Routes>
-      </MemoryRouter>,
-    )
+    this.mountCount = (this.mountCount || 0) + 1
+    this.confirmResult = options.confirmResult ?? true
+    this.logoutCount = 0
+    this.expireCount = 0
+    this.currentMount = { name, options }
+    const logout = async () => {
+      this.logoutCount += 1
+      this.auth.user = null
+      this.render()
+      return true
+    }
+    this.auth = {
+      user: options.user === undefined
+        ? { name: 'Cuenta de prueba', uid: options.uid || 'fixture', role: options.role || 'BUYER' }
+        : options.user,
+      loading: false,
+      setUser: (user) => { this.auth.user = user },
+      logout,
+      expireSession: async () => {
+        this.expireCount += 1
+        return logout()
+      },
+    }
+    this.render()
   },
   async call(name, args) {
     this.calls.push({ name, args })
-    const response = this.replies[name]?.shift()
+    let response = this.replies[name]?.shift()
+    if (!response && name === 'getPresentation') {
+      response = {
+        status: 200,
+        data: { id: args[0], name: 'Usuario de prueba', role: 'BUYER', bio: '', photo_url: null },
+      }
+    }
     if (!response) {
       this.unexpected.push(name)
       throw new Error(`Sin respuesta configurada para ${name}`)
@@ -50,6 +88,7 @@ window.qa = {
       deferred.set(response.hold, gate.resolve)
       await gate.promise
     }
+    if (response.throw) throw new TypeError(response.throw)
     return { ok: response.status >= 200 && response.status < 300, ...response }
   },
   release(name) {

@@ -1,7 +1,15 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { changePassword, updateProfile } from '../api/auth'
+import {
+  deletePresentationPhoto,
+  getOwnPresentation,
+  getPresentationPhoto,
+  updatePresentationBio,
+  uploadPresentationPhoto,
+} from '../api/presentation'
 import { FormField } from '../components/FormField'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { ProfilePortrait } from '../components/ProfilePortrait'
 import { SearchPreferencesForm } from '../components/SearchPreferencesForm'
 import { useAuth } from '../hooks/useAuth'
 
@@ -44,11 +52,24 @@ function validatePassword({ currentPassword, newPassword, confirmation }) {
 }
 
 function apiError(data, fallback) {
-  return data?.error || fallback
+  return data?.error?.message || data?.error || fallback
+}
+
+async function validatePhoto(file) {
+  if (file.size > 5 * 1024 * 1024) return 'La fotografía no puede superar 5 MiB.'
+  const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer())
+  const isJpeg = file.type === 'image/jpeg' && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  const isPng = file.type === 'image/png' &&
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => bytes[index] === value)
+  const isWebp = file.type === 'image/webp' &&
+    String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' &&
+    String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP'
+  if (!isJpeg && !isPng && !isWebp) return 'Selecciona una imagen JPEG, PNG o WebP válida.'
+  return ''
 }
 
 export function ProfilePage() {
-  const { user, loading, setUser, loggingOut } = useAuth()
+  const { user, loading, setUser, loggingOut, expireSession } = useAuth()
   const [profile, setProfile] = useState({ name: user?.name || '', email: user?.email || '' })
   const [profileErrors, setProfileErrors] = useState({})
   const [profileMessage, setProfileMessage] = useState(null)
@@ -67,6 +88,73 @@ export function ProfilePage() {
     confirmation: false,
   })
   const [preferencesOpen, setPreferencesOpen] = useState(false)
+  const [bio, setBio] = useState('')
+  const [savedPhotoUrl, setSavedPhotoUrl] = useState(null)
+  const [savedPhotoSrc, setSavedPhotoSrc] = useState(null)
+  const [selectedPhoto, setSelectedPhoto] = useState(null)
+  const [photoPreview, setPhotoPreview] = useState(null)
+  const [presentationLoading, setPresentationLoading] = useState(true)
+  const [presentationError, setPresentationError] = useState('')
+  const [bioError, setBioError] = useState('')
+  const [bioMessage, setBioMessage] = useState('')
+  const [savingBio, setSavingBio] = useState(false)
+  const [photoError, setPhotoError] = useState('')
+  const [photoMessage, setPhotoMessage] = useState('')
+  const [savingPhoto, setSavingPhoto] = useState(false)
+  const bioLock = useRef(false)
+  const photoLock = useRef(false)
+
+  useEffect(() => {
+    if (!user?.uid) return undefined
+    const controller = new AbortController()
+    let photoObjectUrl = null
+
+    async function loadPresentation() {
+      try {
+        const result = await getOwnPresentation(controller.signal)
+        if (controller.signal.aborted) return
+        if (result.status === 401) {
+          await expireSession()
+          return
+        }
+        if (!result.ok || !result.data?.id) throw new Error(apiError(result.data, 'No se pudo cargar la presentación.'))
+        setBio(result.data.bio || '')
+        setSavedPhotoUrl(result.data.photo_url || null)
+        if (result.data.photo_url) {
+          const image = await getPresentationPhoto(user.uid, controller.signal)
+          if (controller.signal.aborted) return
+          if (image.status === 401) {
+            await expireSession()
+            return
+          }
+          if (!image.ok || !(image.data instanceof Blob)) {
+            setPhotoError('No se pudo cargar la fotografía guardada.')
+          } else {
+            photoObjectUrl = URL.createObjectURL(image.data)
+            setSavedPhotoSrc(photoObjectUrl)
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) setPresentationError(error.message || 'No se pudo cargar la presentación.')
+      } finally {
+        if (!controller.signal.aborted) setPresentationLoading(false)
+      }
+    }
+
+    loadPresentation()
+    return () => {
+      controller.abort()
+      if (photoObjectUrl) URL.revokeObjectURL(photoObjectUrl)
+    }
+  }, [expireSession, user?.uid])
+
+  useEffect(() => () => {
+    if (photoPreview) URL.revokeObjectURL(photoPreview)
+  }, [photoPreview])
+
+  useEffect(() => () => {
+    if (savedPhotoSrc) URL.revokeObjectURL(savedPhotoSrc)
+  }, [savedPhotoSrc])
 
   if (loading) {
     return <div className="page-loading" aria-label="Cargando perfil"><div className="page-loading__spinner" /></div>
@@ -148,6 +236,126 @@ export function ProfilePage() {
     }
   }
 
+  async function handleBioSubmit(event) {
+    event.preventDefault()
+    if (bioLock.current || loggingOut || Array.from(bio).length > 1000) return
+    bioLock.current = true
+    setSavingBio(true)
+    setBioError('')
+    setBioMessage('')
+    try {
+      const result = await updatePresentationBio(bio)
+      if (result.status === 401) {
+        await expireSession()
+      } else if (result.ok) {
+        setBio(result.data.bio || '')
+        setBioMessage('Presentación guardada correctamente.')
+      } else {
+        setBioError(result.data?.errors?.bio || apiError(result.data, 'No se pudo guardar la presentación.'))
+      }
+    } catch {
+      setBioError('No hay conexión con el servidor. Inténtalo de nuevo.')
+    } finally {
+      bioLock.current = false
+      setSavingBio(false)
+    }
+  }
+
+  async function handlePhotoSelect(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setPhotoError('')
+    setPhotoMessage('')
+    try {
+      const validationError = await validatePhoto(file)
+      if (validationError) {
+        setSelectedPhoto(null)
+        setPhotoPreview(null)
+        setPhotoError(validationError)
+        return
+      }
+      setSelectedPhoto(file)
+      setPhotoPreview(URL.createObjectURL(file))
+    } catch {
+      setPhotoError('No se pudo comprobar el archivo seleccionado.')
+    }
+  }
+
+  function cancelPhotoSelection() {
+    setSelectedPhoto(null)
+    setPhotoPreview(null)
+    setPhotoError('')
+    setPhotoMessage('')
+  }
+
+  async function handlePhotoUpload() {
+    if (!selectedPhoto || photoLock.current || loggingOut) return
+    photoLock.current = true
+    setSavingPhoto(true)
+    setPhotoError('')
+    setPhotoMessage('')
+    try {
+      const result = await uploadPresentationPhoto(selectedPhoto)
+      if (result.status === 401) {
+        await expireSession()
+      } else if (!result.ok) {
+        setPhotoError(apiError(result.data, 'No se pudo guardar la fotografía.'))
+      } else {
+        setSavedPhotoUrl(result.data?.photo_url || null)
+        setSelectedPhoto(null)
+        setPhotoPreview(null)
+        setPhotoMessage('Fotografía guardada correctamente.')
+        const image = await getPresentationPhoto(user.uid)
+        if (image.status === 401) {
+          await expireSession()
+        } else if (!image.ok || !(image.data instanceof Blob)) {
+          setPhotoError('La fotografía se guardó, pero no se pudo mostrar. Actualiza la página para volver a cargarla.')
+        } else {
+          setSavedPhotoSrc(URL.createObjectURL(image.data))
+        }
+      }
+    } catch {
+      setPhotoError('No hay conexión con el servidor. Inténtalo de nuevo.')
+    } finally {
+      photoLock.current = false
+      setSavingPhoto(false)
+    }
+  }
+
+  async function handlePhotoDelete() {
+    if (!savedPhotoUrl || photoLock.current || loggingOut) return
+    photoLock.current = true
+    setSavingPhoto(true)
+    setPhotoError('')
+    setPhotoMessage('')
+    try {
+      const result = await deletePresentationPhoto()
+      if (result.status === 401) {
+        await expireSession()
+      } else if (!result.ok) {
+        setPhotoError(apiError(result.data, 'No se pudo eliminar la fotografía.'))
+      } else {
+        setSavedPhotoUrl(null)
+        setSavedPhotoSrc(null)
+        setSelectedPhoto(null)
+        setPhotoPreview(null)
+        setPhotoMessage('Fotografía eliminada correctamente.')
+      }
+    } catch {
+      setPhotoError('No hay conexión con el servidor. Inténtalo de nuevo.')
+    } finally {
+      photoLock.current = false
+      setSavingPhoto(false)
+    }
+  }
+
+  function changeBio(value) {
+    setBio(Array.from(value).slice(0, 1000).join(''))
+    setBioMessage('')
+    setBioError('')
+  }
+
   return (
     <main className="profile-page">
       <DashboardHeader />
@@ -179,6 +387,71 @@ export function ProfilePage() {
               </button>
             </div>
           </form>
+        </section>
+
+        <section className="profile-card presentation-editor" aria-labelledby="presentation-editor-title">
+          <h2 id="presentation-editor-title">Mi presentación</h2>
+          {presentationLoading && <p role="status">Cargando presentación…</p>}
+          {presentationError && (
+            <div className="profile-message profile-message--error" role="alert">
+              <p>{presentationError}</p>
+            </div>
+          )}
+          {!presentationLoading && !presentationError && (
+            <>
+              <form onSubmit={handleBioSubmit} noValidate>
+                {bioMessage && <div className="profile-message" role="status">{bioMessage}</div>}
+                {bioError && <p className="profile-field-error" role="alert">{bioError}</p>}
+                <label className="form-field__label" htmlFor="profile-bio">Presentación</label>
+                <textarea id="profile-bio" className="form-field__input presentation-editor__bio"
+                  value={bio} rows={5} onChange={(event) => changeBio(event.target.value)}
+                  disabled={savingBio || loggingOut} aria-describedby="profile-bio-counter" />
+                <span className="presentation-editor__counter" id="profile-bio-counter">
+                  {Array.from(bio).length}/1000 caracteres
+                </span>
+                <button type="submit" className="btn btn--red" disabled={savingBio || savingPhoto || loggingOut}>
+                  {savingBio ? 'Guardando…' : 'Guardar presentación'}
+                </button>
+              </form>
+
+              <div className="presentation-editor__photo">
+                <h3>Fotografía</h3>
+                <div className="presentation-editor__photo-preview">
+                  <ProfilePortrait src={photoPreview || savedPhotoSrc} name={user.name} className="profile-portrait--large" />
+                  <div>
+                    <p>{savedPhotoUrl ? 'Fotografía de perfil' : 'No has añadido una fotografía.'}</p>
+                    <label className="btn btn--ghost presentation-editor__file-button" htmlFor="profile-photo">
+                      Seleccionar fotografía
+                    </label>
+                    <input id="profile-photo" className="presentation-editor__file-input" type="file"
+                      accept="image/jpeg,image/png,image/webp" onChange={handlePhotoSelect}
+                      disabled={savingPhoto || loggingOut} />
+                  </div>
+                </div>
+                <p className="presentation-editor__hint">JPEG, PNG o WebP · Máximo 5 MiB</p>
+                {photoError && <p className="profile-field-error" role="alert">{photoError}</p>}
+                {photoMessage && <div className="profile-message" role="status">{photoMessage}</div>}
+                <div className="profile-actions">
+                  {selectedPhoto && (
+                    <>
+                      <button type="button" className="btn btn--red" onClick={handlePhotoUpload}
+                        disabled={savingPhoto || savingBio || loggingOut}>
+                        {savingPhoto ? 'Guardando…' : 'Guardar fotografía'}
+                      </button>
+                      <button type="button" className="btn btn--ghost" onClick={cancelPhotoSelection}
+                        disabled={savingPhoto || loggingOut}>Cancelar selección</button>
+                    </>
+                  )}
+                  {savedPhotoUrl && !selectedPhoto && (
+                    <button type="button" className="btn btn--ghost" onClick={handlePhotoDelete}
+                      disabled={savingPhoto || savingBio || loggingOut}>
+                      {savingPhoto ? 'Actualizando…' : 'Eliminar fotografía'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
         </section>
 
         {user.role === 'BUYER' && (
