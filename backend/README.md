@@ -82,6 +82,10 @@ desde la consola de Firebase al terminar.
 | `POST` | `/api/auth/register` | `{name, email, password, role}` → 201 / 400 / 409 / 500 |
 | `GET` | `/api/auth/me` | `Authorization: Bearer <ID token>` → 200 / 401 / 404 / 500 |
 | `PATCH/PUT` | `/api/auth/me` | JSON parcial `name/email` → 200 / 400 / 401 / 404 / 409 / 500 |
+| `GET/PATCH` | `/api/profile/me` | Consultar/editar presentación propia (`bio`) → 200 / 400 / 401 / 404 / 500 |
+| `PUT/DELETE` | `/api/profile/me/photo` | Sustituir/eliminar fotografía propia → 200 / 204 / 400 / 401 / 404 / 500 |
+| `GET` | `/api/users/{uid}/profile` | Presentación autorizada, sin email ni credenciales → 200 / 401 / 404 / 500 |
+| `GET` | `/api/users/{uid}/profile/photo` | Foto privada del perfil autorizado → 200 / 401 / 404 / 500 |
 | `POST` | `/api/auth/me/password` | `current_password/new_password` → 200 / 400 / 401 / 404 / 500 |
 | `POST` | `/api/auth/logout` | Revocación persistente e idempotente → 204 / 500; GET → 405 |
 
@@ -917,3 +921,35 @@ pasaron dentro de esa ejecución. No se conectó Firebase de producción. La
 actualización de la interfaz se verificó aparte en US11.8 con Chromium y API
 mockeada; el alcance y sus límites están en
 [frontend README](../frontend/README.md) y [US11 backend context](../Agents%20mds/us11_backend.md).
+
+## US12.5: verificación de la API y privacidad del perfil
+
+La presentación vive en el perfil Firestore existente y es aditiva: cuentas
+anteriores sin `bio` o foto siguen obteniendo `bio: ""` y `photo_url: null`.
+`PATCH /api/profile/me` acepta texto de hasta 1000 caracteres para `bio`;
+`PUT /api/profile/me/photo` recibe un único archivo multipart `photo`, JPEG,
+PNG o WebP real, de hasta 5 MiB (5.242.880 bytes). `DELETE` elimina la foto.
+Las consultas de otra persona devuelven únicamente `id`, `name`, `role`, `bio`
+y `photo_url`, y solo si existe una relación autorizada por vivienda activa,
+candidatura/match o conversación. El endpoint de imagen aplica la misma
+autorización; el contenedor Azure de fotos de perfil debe permanecer privado.
+
+La trazabilidad completa de contratos, CA-01–CA-07 y límites está en
+[US12 backend](../Agents%20mds/us12_backend.md). `accounts.test_presentation`
+ejercita todas las rutas con tokens de Auth Emulator y persistencia de Firestore
+Emulator. Los archivos usan un mock de Azure Blob aislado por prueba. Se cubren
+validación de texto e imagen incluyendo el borde exacto de 5 MiB, privacidad por
+relación, sustitución/borrado, concurrencia real entre hilos y fallos inyectados
+con comprobación del estado final.
+
+Verificación con el comando completo de emuladores descrito en este README:
+**305/305 tests pasaron**, sin omisiones; `manage.py check` no detectó
+incidencias. Auth/Firestore son emuladores locales; Azure Blob es un mock, por
+lo que no se certificaron el contenedor privado ni el servicio real. No se
+modificó la interfaz, no se usaron credenciales de producción y no se cambiaron
+dependencias.
+
+El recorrido de interfaz US12.6 se verificó aparte con Chromium y fixtures
+locales; su evidencia por criterio y límites de recarga/logout están en el
+[README frontend](../frontend/README.md). Reutiliza los resultados backend de
+US12.5 anteriores, sin repetir la suite de emuladores.

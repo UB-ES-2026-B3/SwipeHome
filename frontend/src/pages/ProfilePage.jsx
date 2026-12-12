@@ -89,12 +89,14 @@ export function ProfilePage() {
   })
   const [preferencesOpen, setPreferencesOpen] = useState(false)
   const [bio, setBio] = useState('')
+  const [savedBio, setSavedBio] = useState('')
   const [savedPhotoUrl, setSavedPhotoUrl] = useState(null)
   const [savedPhotoSrc, setSavedPhotoSrc] = useState(null)
   const [selectedPhoto, setSelectedPhoto] = useState(null)
   const [photoPreview, setPhotoPreview] = useState(null)
   const [presentationLoading, setPresentationLoading] = useState(true)
   const [presentationError, setPresentationError] = useState('')
+  const [presentationAttempt, setPresentationAttempt] = useState(0)
   const [bioError, setBioError] = useState('')
   const [bioMessage, setBioMessage] = useState('')
   const [savingBio, setSavingBio] = useState(false)
@@ -119,6 +121,7 @@ export function ProfilePage() {
         }
         if (!result.ok || !result.data?.id) throw new Error(apiError(result.data, 'No se pudo cargar la presentación.'))
         setBio(result.data.bio || '')
+        setSavedBio(result.data.bio || '')
         setSavedPhotoUrl(result.data.photo_url || null)
         if (result.data.photo_url) {
           const image = await getPresentationPhoto(user.uid, controller.signal)
@@ -146,7 +149,7 @@ export function ProfilePage() {
       controller.abort()
       if (photoObjectUrl) URL.revokeObjectURL(photoObjectUrl)
     }
-  }, [expireSession, user?.uid])
+  }, [expireSession, user?.uid, presentationAttempt])
 
   useEffect(() => () => {
     if (photoPreview) URL.revokeObjectURL(photoPreview)
@@ -238,7 +241,12 @@ export function ProfilePage() {
 
   async function handleBioSubmit(event) {
     event.preventDefault()
-    if (bioLock.current || loggingOut || Array.from(bio).length > 1000) return
+    if (bioLock.current || loggingOut) return
+    if (Array.from(bio).length > 1000) {
+      setBioError('La presentación no puede superar 1000 caracteres.')
+      setBioMessage('')
+      return
+    }
     bioLock.current = true
     setSavingBio(true)
     setBioError('')
@@ -249,6 +257,7 @@ export function ProfilePage() {
         await expireSession()
       } else if (result.ok) {
         setBio(result.data.bio || '')
+        setSavedBio(result.data.bio || '')
         setBioMessage('Presentación guardada correctamente.')
       } else {
         setBioError(result.data?.errors?.bio || apiError(result.data, 'No se pudo guardar la presentación.'))
@@ -351,9 +360,25 @@ export function ProfilePage() {
   }
 
   function changeBio(value) {
-    setBio(Array.from(value).slice(0, 1000).join(''))
+    setBio(value)
     setBioMessage('')
     setBioError('')
+  }
+
+  function cancelBioEdit() {
+    setBio(savedBio)
+    setBioError('')
+    setBioMessage('')
+  }
+
+  function retryPresentationLoad() {
+    setPresentationLoading(true)
+    setPresentationError('')
+    setBio('')
+    setSavedBio('')
+    setSavedPhotoUrl(null)
+    setSavedPhotoSrc(null)
+    setPresentationAttempt((attempt) => attempt + 1)
   }
 
   return (
@@ -395,6 +420,10 @@ export function ProfilePage() {
           {presentationError && (
             <div className="profile-message profile-message--error" role="alert">
               <p>{presentationError}</p>
+              <button type="button" className="btn btn--ghost" disabled={presentationLoading || loggingOut}
+                onClick={retryPresentationLoad}>
+                Reintentar
+              </button>
             </div>
           )}
           {!presentationLoading && !presentationError && (
@@ -412,6 +441,10 @@ export function ProfilePage() {
                 <button type="submit" className="btn btn--red" disabled={savingBio || savingPhoto || loggingOut}>
                   {savingBio ? 'Guardando…' : 'Guardar presentación'}
                 </button>
+                {bio !== savedBio && (
+                  <button type="button" className="btn btn--ghost" disabled={savingBio || loggingOut}
+                    onClick={cancelBioEdit}>Cancelar cambios de presentación</button>
+                )}
               </form>
 
               <div className="presentation-editor__photo">
