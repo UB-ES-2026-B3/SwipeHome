@@ -10,6 +10,7 @@ const mocks = new Map([
   ['../api/conversations', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/properties', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/auth', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
+  ['../api/notifications', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
 ])
 let browser, server, origin
@@ -578,6 +579,112 @@ component('US 13.1 vendedores no tienen acceso a avisos desde su perfil', 'Profi
   await tab.text('Datos de la cuenta')
   assert.equal(await hasButton(tab, 'Editar preferencias'), false)
   assert.deepEqual(await calls(tab, 'getExplorationAlerts'), [])
+})
+
+component('US 13.2 abre el aviso con datos actuales y continúa sin repetir la vivienda', 'NotificationJourney', {
+  path: '/notificaciones',
+  replies: {
+    getNotifications: [success(page([
+      { id: 'notice-1', type: 'PROPERTY_MATCH', message: 'Nueva vivienda: título antiguo.', created_at: stamp, data: { inmueble_id: 'home' } },
+      { id: 'notice-2', type: 'MESSAGE', message: 'Mensaje anterior', created_at: stamp },
+    ]))],
+    getExplorerProperty: [success({ ...home, title: 'Título actual', photos: ['https://example.com/1.jpg', 'https://example.com/2.jpg'] }, 'detail')],
+    exploreProperties: [success(page([home], 'next')), success(page([{ ...home, id: 'next-home', title: 'Otra vivienda' }]))],
+  },
+}, async (tab) => {
+  await tab.text('Nueva vivienda: título antiguo.')
+  await tab.text('Mensaje anterior')
+  assert.equal(await tab.evaluate(() => document.querySelector('time').dateTime), stamp)
+  await tab.click('Ver vivienda')
+  await tab.text('Cargando viviendas…')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  assert.deepEqual(await calls(tab, 'exploreProperties'), [])
+  await release(tab, 'detail')
+  await tab.text('Título actual')
+  await tab.text('Descripción del inmueble')
+  assert.equal(await tab.evaluate(() => document.querySelector('.property-card__gallery img').getAttribute('src')), 'https://example.com/1.jpg')
+  await tab.click('Fotografía siguiente')
+  assert.equal(await tab.evaluate(() => document.querySelector('.property-card__gallery img').getAttribute('src')), 'https://example.com/2.jpg')
+  assert.deepEqual(await calls(tab, 'getExplorerProperty'), [['home', {}]])
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  await tab.click('Continuar explorando')
+  await tab.text('Otra vivienda')
+  assert.deepEqual(await calls(tab, 'exploreProperties'), [[null], ['next']])
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+})
+
+component('US 13.2 una decisión sobre el aviso usa los controles normales', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [success(home)],
+    decideProperty: [success({ decision: { listing_id: 'home', value: 'PASS' }, match: null })],
+    exploreProperties: [success(page([home, { ...home, id: 'other', title: 'Siguiente vivienda' }]))],
+  },
+}, async (tab) => {
+  await tab.text(home.title)
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  await tab.click('No me interesa')
+  await tab.text('Siguiente vivienda')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [['home', 'PASS']])
+})
+
+component('US 13.2 aviso no disponible permite continuar explorando', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [error(404, { code: 'PROPERTY_NOT_AVAILABLE_IN_EXPLORER', message: 'No disponible' })],
+    exploreProperties: [success(page([{ ...home, id: 'other', title: 'Otra vivienda' }]))],
+  },
+}, async (tab) => {
+  await tab.text('Esta vivienda ya no está disponible en tu explorador.')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  await tab.click('Continuar explorando')
+  await tab.text('Otra vivienda')
+})
+
+component('US 13.2 permite reintentar un error al consultar la vivienda', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [error(503, 'Error temporal.'), success(home)],
+  },
+}, async (tab) => {
+  await tab.text('Error temporal.')
+  await tab.click('Reintentar')
+  await tab.text(home.title)
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  assert.equal((await calls(tab, 'getExplorerProperty')).length, 2)
+})
+
+component('US 13.2 descarta respuestas antiguas tras cambiar filtros', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [
+      success({ ...home, title: 'Vivienda antigua' }, 'old-detail'),
+      success({ ...home, title: 'Vivienda actualizada' }),
+    ],
+    getSearchPreferences: [success(defaults)],
+    getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: true, activated_at: stamp })],
+    resetSearchPreferences: [success(defaults)],
+  },
+}, async (tab) => {
+  await waitFor(async () => (await calls(tab, 'getExplorerProperty')).length === 1, 'consulta inicial')
+  await tab.click('Filtros')
+  await tab.click('Restablecer filtros')
+  await tab.text('Vivienda actualizada')
+  await release(tab, 'old-detail')
+  assert.equal(await tab.evaluate(() => document.body.textContent.includes('Vivienda antigua')), false)
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+})
+
+component('US 13.2 caducidad de sesión al consultar el aviso', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [error(401, 'Sesión caducada.')],
+  },
+}, async (tab) => {
+  await waitFor(async () => (await calls(tab, 'expireSession')).length === 1, 'sesión caducada')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  assert.deepEqual(await calls(tab, 'exploreProperties'), [])
 })
 
 component('US 9.7 conflicto de exclusividad bloquea todos los matches de la vivienda', 'SellerMatchesPage', {

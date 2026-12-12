@@ -94,6 +94,9 @@ Los compradores pueden activar o desactivar los avisos de nuevas viviendas
 desde los filtros del explorador o las preferencias de «Mi perfil». La opción
 se guarda por separado de los filtros mediante `/api/exploracion/alertas`;
 los avisos utilizan los filtros guardados, no los cambios aún sin aplicar.
+Desde una notificación de vivienda compatible se consulta de nuevo
+`GET /api/inmuebles/{id}/exploracion` antes de mostrar la tarjeta. Abrirla no
+registra ninguna decisión; si ya no está disponible, se puede seguir explorando.
 
 BuyerHome consulta `GET /api/inmuebles/explorar?limit=20&cursor=...` y envía
 decisiones a `POST /api/inmuebles/{id}/decision` con solo

@@ -82,6 +82,10 @@ export function exploreProperties(cursor = null) {
   return authenticatedRequest(`/api/inmuebles/explorar?${query}`)
 }
 
+export function getExplorerProperty(propertyId, signal) {
+  return authenticatedRequest(`/api/inmuebles/${encodeURIComponent(propertyId)}/exploracion`, { method: 'GET', signal })
+}
+
 function getMatchPage(path, cursor, signal, propertyId) {
   const query = new URLSearchParams({ limit: '20' })
   if (cursor) query.set('cursor', cursor)

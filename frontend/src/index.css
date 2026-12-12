@@ -2034,6 +2034,14 @@ button { font-family: var(--font); cursor: pointer; border: none; background: no
   word-break: break-word;
 }
 
+.notification-card__action {
+  margin-top: var(--sp-2);
+}
+
+.notification-card--PROPERTY_MATCH {
+  border-left: 4px solid var(--c-red);
+}
+
 .notification-card--match {
   border-left: 4px solid var(--c-red);
 }

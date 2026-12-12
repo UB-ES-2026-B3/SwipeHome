@@ -8,12 +8,14 @@ import { BuyerHome } from '../src/pages/BuyerHome'
 import { BuyerMatchesPage } from '../src/pages/BuyerMatchesPage'
 import { BuyerProposalsPage } from '../src/pages/BuyerProposalsPage'
 import { ProfilePage } from '../src/pages/ProfilePage'
+import { NotificationsPage } from '../src/pages/NotificationsPage'
 import '../src/index.css'
 
-const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage, ProfilePage }
+const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage, ProfilePage, NotificationsPage }
 const root = createRoot(document.getElementById('root'))
 const deferred = new Map()
 const logout = async () => true
+const expireSession = async () => { window.qa.calls.push({ name: 'expireSession', args: [] }); return true }
 window.confirm = (message) => { window.qa.confirmations.push(message); return true }
 
 window.qa = {
@@ -27,14 +29,16 @@ window.qa = {
     this.calls = []
     this.confirmations = []
     this.unexpected = []
-    this.auth = { user: { name: 'Cuenta de prueba', uid: 'fixture', role: options.role || 'BUYER' }, logout, expireSession: logout }
+    this.auth = { user: { name: 'Cuenta de prueba', uid: 'fixture', role: options.role || 'BUYER' }, logout, expireSession }
     const Component = components[name]
     root.render(
       <MemoryRouter initialEntries={[options.path || '/']}>
         <Routes>
+          {name === 'NotificationJourney' && <Route path="/notificaciones" element={<NotificationsPage />} />}
+          {name === 'NotificationJourney' && <Route path="/comprador/inicio" element={<BuyerHome />} />}
           {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles/:propertyId/editar" element={<Component />} />}
           {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles" element={<p>Lista de inmuebles</p>} />}
-          <Route path="*" element={<Component />} />
+          {name !== 'NotificationJourney' && <Route path="*" element={<Component />} />}
         </Routes>
       </MemoryRouter>,
     )

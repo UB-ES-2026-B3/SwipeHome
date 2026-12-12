@@ -24,7 +24,7 @@ function harness({ user, response = { ok: true, status: 201, data: { id: 'listin
       return { ok: response.ok, status: response.status, json: async () => response.data }
     },
   })
-  vm.runInContext(source + '\nthis.api = { publishProperty, getMyProperties, getPropertyForEditing, savePropertyEdit, changePropertyAvailability, exploreProperties, decideProperty, getConfirmedMatches, getPendingCandidates, decideCandidate, getProposals, getProposal, createProposal, resolveProposal, getSearchPreferences, saveSearchPreferences, resetSearchPreferences, getFilterOptions, getExplorationAlerts, setExplorationAlerts };', context)
+  vm.runInContext(source + '\nthis.api = { publishProperty, getMyProperties, getPropertyForEditing, savePropertyEdit, changePropertyAvailability, exploreProperties, getExplorerProperty, decideProperty, getConfirmedMatches, getPendingCandidates, decideCandidate, getProposals, getProposal, createProposal, resolveProposal, getSearchPreferences, saveSearchPreferences, resetSearchPreferences, getFilterOptions, getExplorationAlerts, setExplorationAlerts };', context)
   return { api: context.api, calls, auth }
 }
 
@@ -249,6 +249,15 @@ test('reads and updates exploration alerts with an authenticated request', async
     assert.equal(options.cache, 'no-store')
   }
   assert.equal(calls[1][1].headers['Content-Type'], 'application/json')
+})
+
+test('reads an alert property from the protected explorer endpoint', async () => {
+  const { api, calls } = harness()
+  await api.getExplorerProperty('home/1')
+  assert.equal(calls[0][0], '/api/inmuebles/home%2F1/exploracion')
+  assert.equal(calls[0][1].method, 'GET')
+  assert.equal(calls[0][1].headers.Authorization, 'Bearer firebase-id-token')
+  assert.equal(calls[0][1].cache, 'no-store')
 })
 
 test('preserves listing availability in existing matches', async () => {
