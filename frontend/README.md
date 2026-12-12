@@ -90,6 +90,11 @@ detallados están en
 
 ## Exploración y decisiones (US4.10)
 
+Los compradores pueden activar o desactivar los avisos de nuevas viviendas
+desde los filtros del explorador o las preferencias de «Mi perfil». La opción
+se guarda por separado de los filtros mediante `/api/exploracion/alertas`;
+los avisos utilizan los filtros guardados, no los cambios aún sin aplicar.
+
 BuyerHome consulta `GET /api/inmuebles/explorar?limit=20&cursor=...` y envía
 decisiones a `POST /api/inmuebles/{id}/decision` con solo
 `{"decision":"LIKE"|"PASS"}`. Conserva el cursor al vaciar cada página; cambia

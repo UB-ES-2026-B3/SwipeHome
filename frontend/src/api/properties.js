@@ -143,6 +143,18 @@ export function getSearchPreferences() {
   return authenticatedRequest('/api/exploracion/filtros', { method: 'GET' })
 }
 
+export function getExplorationAlerts() {
+  return authenticatedRequest('/api/exploracion/alertas', { method: 'GET' })
+}
+
+export function setExplorationAlerts(enabled) {
+  return authenticatedRequest('/api/exploracion/alertas', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+}
+
 export function saveSearchPreferences(preferences) {
   return authenticatedRequest('/api/exploracion/filtros', {
     method: 'PUT',

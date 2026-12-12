@@ -9,6 +9,7 @@ import { startChromium, waitFor } from '../e2e/chromium.mjs'
 const mocks = new Map([
   ['../api/conversations', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/properties', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
+  ['../api/auth', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
 ])
 let browser, server, origin
@@ -439,6 +440,7 @@ component('US 8.6 validación accesible y restablecimiento fallido conservan los
   replies: {
     getSearchPreferences: [success({ ...defaults, max_price: '650.00' })],
     getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: false, activated_at: null })],
     resetSearchPreferences: [error(503, 'Error temporal al restablecer.')],
     saveSearchPreferences: [
       success({ ...defaults, max_price: '700.00' }, 'save'),
@@ -481,6 +483,7 @@ component('US 8.6 integración de filtros con el explorador durante guardado y r
     ],
     getSearchPreferences: [success(defaults)],
     getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: false, activated_at: null })],
     saveSearchPreferences: [success({ ...defaults, max_price: '600.00' }, 'save')],
   },
 }, async (tab) => {
@@ -496,6 +499,85 @@ component('US 8.6 integración de filtros con el explorador durante guardado y r
   await tab.text('Piso filtrado')
   assert.deepEqual(await calls(tab, 'decideProperty'), [])
   assert.equal(await disabled(tab, 'button[aria-label="Me interesa"]'), false)
+})
+
+component('US 13.1 avisos en filtros se guardan por separado y evitan envíos repetidos', 'BuyerHome', {
+  replies: {
+    exploreProperties: [success(page([home]))],
+    getSearchPreferences: [success({ ...defaults, min_price: '0.00' })],
+    getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: false, activated_at: null })],
+    setExplorationAlerts: [success({ enabled: true, activated_at: stamp }, 'alert-save')],
+  },
+}, async (tab) => {
+  await tab.text(home.title)
+  await tab.click('Filtros')
+  await tab.text('Sin filtros restrictivos recibirás avisos de nuevas viviendas sin restricciones.')
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.preferences-alerts input'))), 'avisos cargados')
+  await tab.fill('#pref-max-price', '600')
+  await tab.evaluate(() => document.querySelector('.preferences-alerts input').click())
+  await waitFor(async () => (await calls(tab, 'setExplorationAlerts')).length === 1, 'guardado de avisos')
+  assert.equal(await disabled(tab, '.preferences-alerts input'), true)
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), false)
+  await tab.evaluate(() => document.querySelector('.preferences-alerts input').click())
+  assert.deepEqual(await calls(tab, 'setExplorationAlerts'), [[true]])
+  assert.deepEqual(await calls(tab, 'saveSearchPreferences'), [])
+  await release(tab, 'alert-save')
+  await tab.text('Avisos activados.')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+  assert.equal(await tab.evaluate(() => document.querySelector('#pref-max-price').value), '600')
+})
+
+component('US 13.1 perfil refleja servidor y conserva avisos y filtros si falla el guardado', 'ProfilePage', {
+  path: '/mi-perfil',
+  role: 'BUYER',
+  replies: {
+    getSearchPreferences: [success({ ...defaults, max_price: '650.00' })],
+    getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: true, activated_at: stamp })],
+    setExplorationAlerts: [
+      error(503, 'No se pudieron guardar los avisos.'),
+      success({ enabled: false, activated_at: null }),
+    ],
+  },
+}, async (tab) => {
+  await tab.click('Editar preferencias')
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.preferences-alerts input'))), 'avisos cargados')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+  assert.equal(await tab.evaluate(() => document.body.textContent.includes('sin restricciones')), false)
+  await tab.evaluate(() => document.querySelector('.preferences-alerts input').click())
+  await tab.text('No se pudieron guardar los avisos.')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+  assert.equal(await tab.evaluate(() => document.querySelector('#pref-max-price').value), '650.00')
+  await tab.evaluate(() => document.querySelector('.preferences-alerts input').click())
+  await tab.text('Avisos desactivados.')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), false)
+  assert.deepEqual(await calls(tab, 'setExplorationAlerts'), [[false], [false]])
+  assert.deepEqual(await calls(tab, 'resetSearchPreferences'), [])
+  assert.deepEqual(await calls(tab, 'saveSearchPreferences'), [])
+})
+
+component('US 13.1 reintenta la carga de avisos', 'SearchPreferencesForm', {
+  replies: {
+    getSearchPreferences: [success(defaults)],
+    getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [error(503, 'No se pudieron cargar los avisos.'), success({ enabled: true, activated_at: stamp })],
+  },
+}, async (tab) => {
+  await tab.text('No se pudieron cargar los avisos.')
+  await tab.click('Reintentar', 'body')
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.preferences-alerts input'))), 'avisos recargados')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+})
+
+component('US 13.1 vendedores no tienen acceso a avisos desde su perfil', 'ProfilePage', {
+  path: '/mi-perfil',
+  role: 'SELLER',
+  replies: {},
+}, async (tab) => {
+  await tab.text('Datos de la cuenta')
+  assert.equal(await hasButton(tab, 'Editar preferencias'), false)
+  assert.deepEqual(await calls(tab, 'getExplorationAlerts'), [])
 })
 
 component('US 9.7 conflicto de exclusividad bloquea todos los matches de la vivienda', 'SellerMatchesPage', {

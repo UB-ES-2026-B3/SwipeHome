@@ -24,7 +24,7 @@ function harness({ user, response = { ok: true, status: 201, data: { id: 'listin
       return { ok: response.ok, status: response.status, json: async () => response.data }
     },
   })
-  vm.runInContext(source + '\nthis.api = { publishProperty, getMyProperties, getPropertyForEditing, savePropertyEdit, changePropertyAvailability, exploreProperties, decideProperty, getConfirmedMatches, getPendingCandidates, decideCandidate, getProposals, getProposal, createProposal, resolveProposal, getSearchPreferences, saveSearchPreferences, resetSearchPreferences, getFilterOptions };', context)
+  vm.runInContext(source + '\nthis.api = { publishProperty, getMyProperties, getPropertyForEditing, savePropertyEdit, changePropertyAvailability, exploreProperties, decideProperty, getConfirmedMatches, getPendingCandidates, decideCandidate, getProposals, getProposal, createProposal, resolveProposal, getSearchPreferences, saveSearchPreferences, resetSearchPreferences, getFilterOptions, getExplorationAlerts, setExplorationAlerts };', context)
   return { api: context.api, calls, auth }
 }
 
@@ -231,6 +231,24 @@ test('uses the buyer search preference and filter-option endpoints', async () =>
   ])
   assert.deepEqual(calls.map(([, options]) => options.method), ['GET', 'GET', 'PUT', 'DELETE'])
   assert.deepEqual(JSON.parse(calls[2][1].body), { bedrooms: 0, is_shared: false })
+})
+
+test('reads and updates exploration alerts with an authenticated request', async () => {
+  const { api, calls } = harness()
+  await api.getExplorationAlerts()
+  await api.setExplorationAlerts(true)
+  await api.setExplorationAlerts(false)
+
+  assert.deepEqual(calls.map(([path]) => path), Array(3).fill('/api/exploracion/alertas'))
+  assert.deepEqual(calls.map(([, options]) => options.method), ['GET', 'PUT', 'PUT'])
+  assert.deepEqual(calls.slice(1).map(([, options]) => JSON.parse(options.body)), [
+    { enabled: true }, { enabled: false },
+  ])
+  for (const [, options] of calls) {
+    assert.equal(options.headers.Authorization, 'Bearer firebase-id-token')
+    assert.equal(options.cache, 'no-store')
+  }
+  assert.equal(calls[1][1].headers['Content-Type'], 'application/json')
 })
 
 test('preserves listing availability in existing matches', async () => {

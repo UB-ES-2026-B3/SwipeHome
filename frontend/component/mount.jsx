@@ -7,9 +7,10 @@ import { SearchPreferencesForm } from '../src/components/SearchPreferencesForm'
 import { BuyerHome } from '../src/pages/BuyerHome'
 import { BuyerMatchesPage } from '../src/pages/BuyerMatchesPage'
 import { BuyerProposalsPage } from '../src/pages/BuyerProposalsPage'
+import { ProfilePage } from '../src/pages/ProfilePage'
 import '../src/index.css'
 
-const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage }
+const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage, ProfilePage }
 const root = createRoot(document.getElementById('root'))
 const deferred = new Map()
 const logout = async () => true
