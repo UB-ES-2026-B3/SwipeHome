@@ -1,8 +1,9 @@
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { useAuth } from './hooks/useAuth'
 import { BuyerHome } from './pages/BuyerHome'
 import { BuyerMatchesPage } from './pages/BuyerMatchesPage'
 import { BuyerProposalsPage } from './pages/BuyerProposalsPage'
+import { ExplorerListingPage } from './pages/ExplorerListingPage'
 import { ConversationPage } from './pages/ConversationPage'
 import { ConversationsPage } from './pages/ConversationsPage'
 import { LandingPage } from './pages/LandingPage'
@@ -44,6 +45,11 @@ function PrivateRoute({ children, requiredRole }) {
   }
 
   return children
+}
+
+function ConversationRoute() {
+  const { conversationId } = useParams()
+  return <ConversationPage key={conversationId} />
 }
 
 export default function App() {
@@ -111,6 +117,15 @@ export default function App() {
       />
 
       <Route
+        path="/inmuebles/:propertyId"
+        element={
+          <PrivateRoute requiredRole="BUYER">
+            <ExplorerListingPage />
+          </PrivateRoute>
+        }
+      />
+
+      <Route
         path="/comprador/matches"
         element={
           <PrivateRoute requiredRole="BUYER">
@@ -168,7 +183,7 @@ export default function App() {
         path="/conversaciones/:conversationId"
         element={
           <PrivateRoute>
-            <ConversationPage />
+            <ConversationRoute />
           </PrivateRoute>
         }
       />

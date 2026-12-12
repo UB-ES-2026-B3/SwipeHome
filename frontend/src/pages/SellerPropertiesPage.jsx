@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom'
 import { changePropertyAvailability, getMyProperties } from '../api/properties'
 import { DashboardHeader } from '../components/DashboardHeader'
 import { PropertyDetails, PropertyGallery, PropertyPrice } from '../components/PropertyDetails'
+import { RefreshButton } from '../components/RefreshButton'
+import { useVisiblePolling } from '../hooks/useVisiblePolling'
 
 const PAGE_SIZE = 6
 const statusLabels = { ACTIVE: 'Activo', PAUSED: 'Pausado', CLOSED: 'Cerrado' }
@@ -45,28 +47,37 @@ export function SellerPropertiesPage() {
   const [items, setItems] = useState([])
   const [status, setStatus] = useState('loading')
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const [operationNotice, setOperationNotice] = useState('')
   const [filter, setFilter] = useState('ALL')
   const [page, setPage] = useState(1)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
+  const loadLock = useRef(false)
 
-  const load = useCallback(async (signal) => {
-    setStatus('loading')
-    setError('')
+  const load = useCallback(async (signal, quiet = false) => {
+    if (loadLock.current) return false
+    loadLock.current = true
+    if (!quiet) {
+      setStatus('loading')
+      setError('')
+    }
     try {
       const result = await getMyProperties(signal)
       if (signal?.aborted) return
       if (!result.ok) throw new Error(result.data?.error || 'No se pudieron cargar tus inmuebles.')
       if (!Array.isArray(result.data?.items)) throw new Error('La respuesta de inmuebles no es válida.')
       setItems(result.data.items)
+      setError('')
+      setOperationNotice('')
       setStatus('ready')
       return true
     } catch (failure) {
       if (signal?.aborted) return
       setError(failure instanceof TypeError ? 'No hay conexión con el servidor. Inténtalo de nuevo.' : failure.message)
-      setStatus('error')
+      if (!quiet) setStatus('error')
       return false
+    } finally {
+      loadLock.current = false
     }
   }, [])
 
@@ -79,12 +90,16 @@ export function SellerPropertiesPage() {
     }
   }, [load])
 
+  useVisiblePolling(() => {
+    if (!busyRef.current && status !== 'loading') load(undefined, true)
+  })
+
   async function perform(request, action, property) {
     if (busyRef.current) return false
     busyRef.current = true
     setBusy(true)
     setError('')
-    setNotice('')
+    setOperationNotice('')
     try {
       const result = await request()
       if (!result.ok) {
@@ -99,11 +114,7 @@ export function SellerPropertiesPage() {
         throw new Error('El servidor no confirmó el resultado de la operación. Actualiza la lista para comprobar el estado.')
       }
       const refreshed = await load()
-      if (refreshed) {
-        setNotice({ pausar: 'Inmueble pausado.', reactivar: 'Inmueble reactivado.', retirar: 'Inmueble retirado; su historial se conserva.' }[action])
-      } else {
-        setNotice('La operación fue confirmada, pero no se pudo actualizar la lista. Reinténtalo para consultar el estado actual.')
-      }
+      if (!refreshed) setOperationNotice('La operación fue confirmada, pero no se pudo actualizar la lista.')
       return refreshed
     } catch (failure) {
       setError(failure instanceof TypeError ? 'No hay conexión con el servidor. Inténtalo de nuevo.' : failure.message)
@@ -143,12 +154,14 @@ export function SellerPropertiesPage() {
           </select>
         </label>
         {status === 'loading' && <p role="status">Cargando inmuebles…</p>}
-        {notice && <p role="status">{notice}</p>}
         {error && <div className="seller-dashboard__message--error" role="alert">
+          {operationNotice && <p>{operationNotice}</p>}
           <p>{error}</p>
-          <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => { setNotice(''); load() }}>
-            {status === 'error' ? 'Reintentar' : 'Actualizar lista'}
-          </button>
+          <RefreshButton
+            disabled={busy}
+            label={status === 'error' ? 'Reintentar' : 'Actualizar lista de inmuebles'}
+            onClick={() => load()}
+          />
         </div>}
         {status === 'ready' && filtered.length === 0 && (
           <p>{items.length === 0 ? 'Todavía no tienes inmuebles publicados.' : 'No hay inmuebles con este estado.'}</p>

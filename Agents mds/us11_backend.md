@@ -132,24 +132,54 @@ Invoke-RestMethod "$api/notificaciones" -Headers $seller
 
 ## Verificación de la entrega
 
-Pasaron 269 pruebas de `accounts properties qa.test_environment`, incluidas
-las ocho de US11, con Auth y Firestore Standard emulados en loopback. Las carreras
-usan hilos y barreras con solicitudes HTTP reales. Firestore rechaza un commit
-con una precondición inválida y se comprueba que mensaje, resumen y aviso
-conservan su estado anterior. Las pruebas también comprueban el acceso tras
-logout y nuevo login, la denegación de acceso REST directo, la paginación y
-la continuidad al pausar o retirar la vivienda.
+La suite específica está en `properties/test_conversations.py`. Sus ocho
+pruebas ejecutan solicitudes HTTP contra Django con cuentas sintéticas de Auth
+Emulator y datos aislados de Firestore Emulator. Las operaciones simultáneas
+usan hilos, barreras y solicitudes HTTP reales; el fallo de escritura modifica
+una precondición real del commit y compara el estado Firestore antes/después.
 
-En esta ejecución Firestore ya escuchaba en 8080 con `tests/firebase.json` y
-el proyecto demo. Desde `backend/`, se reutilizó con este comando:
+| Criterio | Evidencia automatizada | Resultado y límite |
+|---|---|---|
+| CA-01 — Acceso desde match confirmado | `test_open_once_for_both_participants` abre con BUYER y SELLER, verifica 201/200 y el mismo ID; match PENDING/REJECTED devuelve 409. | **Pasa con Auth/Firestore Emulator.** |
+| CA-02 — Conversaciones propias | `test_open_once_for_both_participants`, `test_permissions_validation_and_private_responses`: ambos participantes ven la vivienda y la otra persona; el tercero no recibe conversaciones ajenas. | **Pasa con Auth/Firestore Emulator.** La presentación visual se cubre aparte en US11.8 con API mockeada. |
+| CA-03 — Envío | `test_permissions_validation_and_private_responses`, `test_pausing_and_closing_preserve_match_and_history`: texto con espacios/salto de línea preservado y consultable por el otro participante. | **Pasa con Auth/Firestore Emulator.** |
+| CA-04 — Recepción/actualización | `test_sequence_pages_and_distinct_homes`; UI `US 11.8 recibe mensajes nuevos por actualización periódica sin perder los recientes` | **Pasa:** backend verifica `after` con emulador; la UI verifica polling de cinco segundos con fixture. No se prueba push. |
+| CA-05 — Historial | `test_sequence_pages_and_distinct_homes`, `test_history_survives_logout_and_direct_client_access_is_denied`: recorrido `before`/`after`, secuencias sin omisiones y re-login. | **Pasa con Auth/Firestore Emulator.** |
+| CA-06 — Privacidad | `test_permissions_validation_and_private_responses`, `test_rechecks_match_for_existing_conversations`: 401 anónimo, 404 para tercero y revocación del acceso si el match deja de estar confirmado. | **Pasa con Auth/Firestore Emulator.** El listado de un tercero está vacío, sin exponer conversaciones ajenas. |
+| CA-07 — Validación | `test_permissions_validation_and_private_responses`: vacío, espacios, longitud excesiva, tipos incorrectos, UUID inválido y campos extra; el payload de espacio exacto devuelve 400 sin mensaje, resumen ni aviso nuevos. | **Pasa con Auth/Firestore Emulator.** |
+| CA-08 — Avisos e idempotencia | `test_concurrent_sends_idempotency_and_latest_summary`: dos reintentos simultáneos normalizan el mismo UUID, crean un mensaje/aviso; reutilizarlo con otro contenido da 409 y volver a reintentar no duplica. | **Pasa con Firestore Emulator.** |
+| CA-09 — Orden e independencia | `test_concurrent_sends_idempotency_and_latest_summary`, `test_sequence_pages_and_distinct_homes`: envíos simultáneos distintos obtienen secuencias únicas; dos viviendas mantienen historiales separados y páginas ordenadas. | **Pasa con Firestore Emulator.** El cursor de listado se comprueba con desempate por ID. |
+| CA-10 — Fallos, retry y persistencia | `test_commit_failure_rolls_back_message_summary_and_notice`: inyecta fallo de precondición en commit, compara todos los documentos y confirma que retry crea un mensaje, resumen y aviso coherentes. | **Pasa con Firestore Emulator.** No simula caída de proceso/red externa. |
+
+Comando completo, ejecutado desde `backend/`:
 
 ```powershell
-$env:FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080'
-$env:FIREBASE_PROJECT_ID = 'demo-swipehome-us4'
-npx.cmd --yes --package firebase-tools@15.34.1 firebase emulators:exec --project demo-swipehome-us4 --only auth --config tests/firebase.json ".venv\Scripts\python.exe -B manage.py test accounts properties qa.test_environment --verbosity 1"
+npx.cmd --yes --package firebase-tools@15.34.1 firebase emulators:exec --project demo-swipehome-us4 --only auth,firestore --config tests/firebase.json ".venv\Scripts\python.exe -B manage.py test accounts properties --verbosity 2"
 ```
 
-También pasaron `manage.py check`, `makemigrations --check --dry-run`,
-`pip check` y `git diff --check`. No hubo despliegue ni acceso a Firebase
-de producción.
+Resultado: **290/290 tests pasaron**, sin omisiones; `manage.py check` terminó
+sin incidencias. Luego de reforzar asserts de conteo/estado final, se ejecutaron
+también las pruebas de idempotencia y rollback: **2/2 pasaron**.
+
+En una ejecución anterior falló un assert de test que exigía que `home` fuese
+siempre el primer inmueble del listado. El contrato ordena por `updated_at DESC`
+y luego ID DESC, así que timestamps iguales pueden colocar primero la otra
+conversación. Se corrigió el assert para validar las claves y el orden del
+contrato, además de cursor sin pérdida; no se modificó código de producción.
+
+No hubo acceso a Firebase real ni despliegue. Los tokens y Firestore se
+validaron localmente con emuladores; estos no certifican índices compuestos
+disponibles en producción.
+
+### Evidencia de interfaz US11.8
+
+La verificación del recorrido de chat se documenta en
+[frontend README](../frontend/README.md) y [resultado.md](../resultado.md).
+`node --test component/flows.spec.mjs` pasó 32/32, incluidos los ocho casos
+US11.8; `npm test` pasó 42/42, lint y build terminaron correctamente. La UI
+usa fixtures locales para Auth/API: la prueba cubre polling visible, cursores,
+retry, navegación, cancelación, logout/re-login, HTML literal y 404, pero no
+es una conexión de navegador a Firestore ni un test de push. El backend no se
+modificó ni se reejecutó en esta historia; su evidencia US11.7 permanece como
+referencia independiente.
 

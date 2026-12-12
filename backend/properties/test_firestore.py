@@ -294,6 +294,8 @@ class FirestoreDecisionTests(SimpleTestCase):
         self.assertEqual([row["id"] for row in response["items"]], ["home", "foreign"])
         self.assertEqual(response["items"][0]["photos"], listing()["photos"])
         self.assertEqual(response["items"][0]["price"], "950.50")
+        self.assertEqual(response["items"][0]["seller_id"], "seller")
+        self.assertNotIn("seller_uid", response["items"][0])
 
     def test_pagination_ties_previous_page_decisions_and_last_page(self):
         for identifier in ("a", "b", "c", "d", "e"):
