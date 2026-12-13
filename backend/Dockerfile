@@ -31,4 +31,4 @@ EXPOSE 8000
 # omite el aviso JSONArgsRecommended en la primera línea).
 # --timeout 30: los reintentos y timeouts de Azure Blob (azure_storage.py)
 # están calculados para caber dentro; no subirlo sin revisarlos.
-CMD exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers 2 --threads 4 --timeout 30 --access-logfile -
+CMD sh -c 'while true; do sleep "${PUBLICATION_WORKER_INTERVAL:-60}"; python -B manage.py process_publication_events || true; done & exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers 2 --threads 4 --timeout 30 --access-logfile -'

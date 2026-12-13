@@ -1,16 +1,21 @@
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { useAuth } from './hooks/useAuth'
 import { BuyerHome } from './pages/BuyerHome'
 import { BuyerMatchesPage } from './pages/BuyerMatchesPage'
 import { BuyerProposalsPage } from './pages/BuyerProposalsPage'
+import { ExplorerListingPage } from './pages/ExplorerListingPage'
+import { ConversationPage } from './pages/ConversationPage'
+import { ConversationsPage } from './pages/ConversationsPage'
 import { LandingPage } from './pages/LandingPage'
 import { LoginPage } from './pages/LoginPage'
 import { PropertyPublish } from './pages/PropertyPublish'
+import { PropertyEdit } from './pages/PropertyEdit'
 import { NotificationsPage } from './pages/NotificationsPage'
 import { ProfilePage } from './pages/ProfilePage'
 import { RegisterPage } from './pages/RegisterPage'
 import { RegisterChoicePage } from './pages/RegisterChoicePage'
 import { SellerHome } from './pages/SellerHome'
+import { SellerPropertiesPage } from './pages/SellerPropertiesPage'
 import { SellerMatchesPage } from './pages/SellerMatchesPage'
 
 /**
@@ -40,6 +45,11 @@ function PrivateRoute({ children, requiredRole }) {
   }
 
   return children
+}
+
+function ConversationRoute() {
+  const { conversationId } = useParams()
+  return <ConversationPage key={conversationId} />
 }
 
 export default function App() {
@@ -79,12 +89,38 @@ export default function App() {
         }
       />
 
+      <Route
+        path="/vendedor/inmuebles"
+        element={
+          <PrivateRoute requiredRole="SELLER">
+            <SellerPropertiesPage />
+          </PrivateRoute>
+        }
+      />
+      <Route
+        path="/vendedor/inmuebles/:propertyId/editar"
+        element={
+          <PrivateRoute requiredRole="SELLER">
+            <PropertyEdit />
+          </PrivateRoute>
+        }
+      />
+
       {/* Inicio Comprador */}
       <Route
         path="/comprador/inicio"
         element={
           <PrivateRoute requiredRole="BUYER">
             <BuyerHome />
+          </PrivateRoute>
+        }
+      />
+
+      <Route
+        path="/inmuebles/:propertyId"
+        element={
+          <PrivateRoute requiredRole="BUYER">
+            <ExplorerListingPage />
           </PrivateRoute>
         }
       />
@@ -131,6 +167,23 @@ export default function App() {
         element={
           <PrivateRoute>
             <NotificationsPage />
+          </PrivateRoute>
+        }
+      />
+
+      <Route
+        path="/conversaciones"
+        element={
+          <PrivateRoute>
+            <ConversationsPage />
+          </PrivateRoute>
+        }
+      />
+      <Route
+        path="/conversaciones/:conversationId"
+        element={
+          <PrivateRoute>
+            <ConversationRoute />
           </PrivateRoute>
         }
       />

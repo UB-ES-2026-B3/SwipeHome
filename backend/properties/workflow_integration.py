@@ -40,7 +40,7 @@ class WorkflowIntegrationTests(EmulatorFixture):
         prefix = self.uids["seller"] + "/"
         original = self.rows("listings")
         existing = {blob.name for blob in container.list_blobs(name_starts_with=prefix)}
-        with patch("google.cloud.firestore_v1.document.DocumentReference.create",
+        with patch("google.cloud.firestore_v1.batch.WriteBatch.commit",
                    side_effect=ServiceUnavailable("Fallo de escritura inyectado")) as commit:
             self.assert_status(self.publish_response(photos=[jpeg("one.jpg"), jpeg("two.jpg")]), 500)
             commit.assert_called_once()

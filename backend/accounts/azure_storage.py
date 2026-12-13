@@ -22,6 +22,7 @@ from azure.storage.blob import BlobServiceClient, LinearRetry
 logger = logging.getLogger(__name__)
 _init_lock = threading.Lock()
 _container = None
+_profile_container = None
 
 DEFAULT_CONTAINER = "listings"
 
@@ -65,7 +66,22 @@ def get_container_client():
         return _container
 
 
-def _create_container_client():
+def get_profile_container_client():
+    """Usa un contenedor privado provisionado en la cuenta Azure existente."""
+    global _profile_container
+    with _init_lock:
+        if _profile_container is None:
+            name = os.environ.get("AZURE_STORAGE_PROFILE_CONTAINER", "").strip() or "profile-photos"
+            if name == (os.environ.get("AZURE_STORAGE_CONTAINER", "").strip() or DEFAULT_CONTAINER):
+                raise StorageConfigError("Se requiere un contenedor separado para las fotos de perfil.")
+            _profile_container = _create_container_client(name)
+        container = _profile_container
+    if container.get_container_access_policy()["public_access"] is not None:
+        raise StorageConfigError("El contenedor de fotos de perfil debe ser privado.")
+    return container
+
+
+def _create_container_client(container=None):
     connection_string = os.environ.get("AZURE_STORAGE_CONNECTION_STRING", "").strip()
     if not connection_string:
         raise StorageConfigError(
@@ -73,7 +89,7 @@ def _create_container_client():
             "de la cuenta de Azure Storage (Portal → Claves de acceso)."
         )
     _check_connection_string(connection_string)
-    container = os.environ.get("AZURE_STORAGE_CONTAINER", "").strip() or DEFAULT_CONTAINER
+    container = container or os.environ.get("AZURE_STORAGE_CONTAINER", "").strip() or DEFAULT_CONTAINER
     # `from None`: la excepción original podría llevar la cadena de conexión.
     try:
         service = BlobServiceClient.from_connection_string(
