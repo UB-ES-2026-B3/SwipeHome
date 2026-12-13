@@ -82,6 +82,28 @@ US6.9 verificó el cliente de perfil/logout contra Auth Emulator, con API
 interceptada, en viewports de escritorio y móvil emulado. No se usó Firebase de
 producción ni un dispositivo físico; detalles en el README frontend.
 
+## CI (GitHub Actions) — 30 noviembre 2026
+
+`.github/workflows/ci.yml` se ejecuta en cada PR hacia `dev`, `main` o
+`release` y en cada push a `dev`. Ningún job usa secretos ni credenciales de
+producción: las suites de QA solo hablan con el proyecto demo
+`demo-swipehome-us4` y con la clave pública de Azurite.
+
+| Job | Qué ejecuta |
+|---|---|
+| Backend (Django) | `manage.py check` y `manage.py test accounts properties qa.test_environment` sin emuladores (las etiquetas de `BASE` en `backend/qa/run.py`). |
+| Frontend (React) | `npm test` (`tests/*.test.mjs`), lint y build. |
+| Integración (emuladores + Azurite) | `python -m qa.run --suite integration`: `BASE` más `properties.workflow_integration` con Auth, Firestore y Azurite. |
+| Componentes (Vite + Chromium) | `python -m qa.run --suite components`: `frontend/component/flows.spec.mjs` en Chrome headless. |
+| E2E (navegador) | `python -m qa.run --suite e2e`: `properties.workflow_e2e`, `properties.selection_e2e`, `accounts.auth_e2e` y `properties.management_e2e`. Cada caso de componentes dispone su propio BrowserContext; Azurite local valida limpieza de fotos retiradas. |
+| Docker (backend) | Construye la imagen, comprueba `/api/health` y el límite de 600 MB. |
+
+`backend/qa/run.py` es la única fuente de las etiquetas de cada suite y
+arranca y cierra los emuladores y Azurite; el YAML no las repite. Los tres
+jobs de QA no se cancelan entre sí si uno falla, tienen un límite de 25
+minutos y, si fallan, suben la carpeta `.qa/` (capturas, DOM y logs) como
+artefacto `qa-<suite>`.
+
 ## Azure (en migración) — 23 noviembre 2026
 
 Se prepara el repositorio para alojar SwipeHome en Azure (Azure for Students).
@@ -133,6 +155,107 @@ El job «Docker (backend)» del CI construye la imagen, la arranca, espera a que
 `/api/health` responda `{"status": "ok"}` y falla si la imagen descomprimida
 supera 600 MB. Render sigue como producción hasta que el smoke test en Azure
 pase; hasta entonces no se retira ni se cambia su configuración.
+
+## Despliegue continuo — 13 diciembre 2026
+
+`.github/workflows/deploy.yml` publica en Azure el código de `main`:
+
+- **Backend:** Container App `swipehome-api` (grupo `swipehome-rg`), imagen
+  pública `ghcr.io/arnaupasccual/swipehome-backend:main-<sha de 7 caracteres>`.
+  URL: `https://swipehome-api.wittymoss-9b4c9ba8.germanywestcentral.azurecontainerapps.io`.
+- **Frontend:** sitio web estático de la cuenta de almacenamiento
+  `swipehomeweb`, contenedor `$web`, en
+  `https://swipehomeweb.z1.web.core.windows.net`.
+
+El workflow solo cambia la imagen y los ficheros estáticos. Las variables y
+secretos de la Container App (Django, Firebase, Azure Blob, CORS...) se
+gestionan en Azure y el workflow no los toca.
+
+### Cuándo se ejecuta
+
+- En cada push a `main` (también al mezclar un PR) y a mano con
+  `workflow_dispatch`.
+- Solo desde `main`: la identidad de Azure solo acepta tokens de `main`, así
+  que desde otra rama el primer paso falla antes de subir nada.
+- Grupo de concurrencia `deploy-production` sin cancelación: se despliega una
+  sola vez a la vez, los siguientes esperan en cola y nunca se corta un
+  despliegue a medias.
+
+### Qué hace cada job
+
+**Backend**
+
+1. Comprueba que los secretos no estén vacíos (sin imprimir valores).
+2. Construye `backend/` para `linux/amd64`, con la etiqueta
+   `org.opencontainers.image.source` del repositorio, y sube
+   `main-<sha>` a GHCR.
+3. Inicia sesión en Azure por OIDC y ejecuta
+   `az containerapp update --image ...` (solo la imagen).
+4. Espera hasta ~4 min a que la revisión nueva sea la última revisión lista,
+   con la imagen nueva, y a que `GET /api/health` devuelva
+   `{"status": "ok"}`. La app escala a cero, así que el primer arranque es
+   lento. Si no lo consigue, falla y lista las revisiones (nombre, salud y
+   estado de aprovisionamiento).
+
+**Frontend** (solo si Backend termina bien)
+
+1. Comprueba los secretos y las variables.
+2. Node 20, `npm ci` y `npm run build` con las cinco `VITE_*`.
+3. Comprueba que existe `dist/staticwebapp.config.json` y que el host del
+   backend aparece en `dist/assets/*.js`: si `VITE_API_BASE_URL` está mal, se
+   para antes de publicar.
+4. Sube `dist/` a `$web` con `--auth-mode login` (Entra ID, sin claves de la
+   cuenta), en este orden:
+   - `assets/*` con `Cache-Control: public, max-age=31536000, immutable`;
+   - el resto con `max-age=300`;
+   - `index.html` al final con `no-cache`, para que nunca apunte a un asset
+     que aún no existe.
+
+   Los assets de versiones anteriores no se borran: las pestañas abiertas con
+   el `index.html` anterior los siguen pidiendo.
+5. Comprueba que el `.js` de entrada tiene un Content-Type de JavaScript y que
+   la raíz del sitio responde 200 y referencia ese fichero.
+
+### Identidad y permisos
+
+Se usa la identidad administrada asignada por el usuario `swipehome-deployer`,
+con una credencial federada para GitHub Actions en la rama `main`. Funciona
+por OIDC, sin contraseñas ni secretos de cliente. Roles:
+
+| Rol | Ámbito |
+|---|---|
+| Contributor | Container App `swipehome-api` |
+| Storage Blob Data Contributor | Cuenta de almacenamiento `swipehomeweb` |
+| Reader | Grupo de recursos `swipehome-rg` |
+
+### Secretos y variables del repositorio
+
+Settings → Secrets and variables → Actions. Si falta alguno, el primer paso
+del job falla y dice cuál (nunca muestra valores).
+
+- **Secrets:** `GHCR_TOKEN`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+  `AZURE_SUBSCRIPTION_ID`.
+- **Variables:** `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`,
+  `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, `VITE_API_BASE_URL`.
+  Son variables y no secretos porque acaban en el JavaScript público.
+
+### Redesplegar a mano
+
+Actions → Deploy → Run workflow → rama `main`. Despliega el último commit de
+`main`: reconstruye su imagen (sobrescribe la etiqueta `main-<sha>`) y vuelve
+a subir el frontend.
+
+### Volver atrás
+
+- **Backend:** portal de Azure → Container App `swipehome-api` → Revisions:
+  activar la revisión anterior. Por CLI, lo mismo se consigue con
+  `az containerapp update -n swipehome-api -g swipehome-rg --image ghcr.io/arnaupasccual/swipehome-backend:main-<sha anterior>`.
+- **Frontend:** volver a ejecutar el workflow sobre el commit anterior:
+  Actions → Deploy → abrir la ejecución de ese commit → Re-run all jobs.
+  «Run workflow» siempre toma el último commit de `main`, así que no sirve
+  para esto. La re-ejecución despliega también el backend de ese commit.
+- Las dos vías son temporales: el siguiente push a `main` vuelve a desplegar
+  `main`. Para que dure, hay que revertir el commit en `main`.
 
 El plan de migración y las situaciones de ramas/despliegue de octubre que
 siguen son historial; no son instrucciones para cambiar ahora la arquitectura.

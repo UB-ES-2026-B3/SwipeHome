@@ -93,6 +93,10 @@ def register(request):
 @never_cache
 @require_GET
 def current_user(request):
+    return current_profile(request)
+
+
+def current_profile(request, *, serialize=None):
     """Identidad a partir del ID token verificado, nunca de campos enviados por el cliente."""
     try:
         uid = uid_from_request(request)
@@ -107,6 +111,8 @@ def current_user(request):
 
     try:
         profile = repository.get_user_profile(uid)
+        if profile is not None and serialize is not None:
+            profile = serialize(profile)
     except Exception as error:
         logger.error("No se pudo leer el perfil del usuario %s en Firestore (%s).", uid, type(error).__name__)
         return current_user_error()

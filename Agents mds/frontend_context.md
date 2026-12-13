@@ -1,6 +1,34 @@
 # Contexto frontend de SwipeHome
 
-## Integración y verificación vigente US7.4 — 10 noviembre 2026
+
+## US12.6 — verificación del recorrido de presentación (12 diciembre 2026)
+
+`ProfilePage` consulta/edita la bio propia para BUYER y SELLER. Cancelar revierte
+el borrador; bio >1000 muestra error sin enviar y los fallos de GET/PATCH permiten
+reintentar conservando el texto. Las fotos se validan por MIME/firma/tamaño, se
+previsualizan y permiten cancelar, subir, sustituir y eliminar. `PresentationProfileIdentity`
+consulta perfiles en explorador, matches, candidaturas, propuestas y conversación;
+el diálogo muestra estados vacíos/error, retry, rol/foto/bio, cierra con Escape
+y presenta HTML como texto.
+
+La suite `frontend/component/flows.spec.mjs` monta la SPA real en Chromium con
+Auth/API locales simulados. **40/40** flujos pasan; `npm test` pasa **46/46**,
+lint limpio y build correcto. Los escenarios comprueban persistencia fixture al
+recargar, error/reintento, cancelación, 1000/1001 caracteres, archivos falsos,
+5 MiB/límite excedido, reemplazo/borrado, accesos relacionados, teclado, logout
+y viewports 390×844 y 1280×900. La recarga persiste en el adaptador local del
+harness; logout elimina el árbol privado visible, pero no se inspeccionó el heap.
+Es UI verificada con mocks, no persistencia del navegador en Firestore ni
+integración con Azure.
+
+US12.5 aporta la evidencia backend reutilizada: 305/305 tests con Auth/Firestore
+Emulator, mock aislado de Azure Blob, privacidad, relaciones, persistencia,
+validación y fallos. No se repitieron para US12.6. Chromium emula viewports de
+escritorio; no se usó hardware móvil ni servicios/credenciales reales. Detalle
+por CA y comandos: [frontend README](../frontend/README.md), contratos backend:
+[US12 backend](us12_backend.md).
+
+## Integración y verificación vigente US13.6
 
 La autenticación vigente sigue siendo Firebase Auth con ID token Bearer y
 revocación US6.
@@ -60,6 +88,66 @@ y 390×844 en navegador de escritorio emulado; no certifica hardware físico ni
 persistencia Firestore de la UI. Persistencia backend del aviso SELLER tras
 re-login sí se probó aparte en Auth/Firestore Emulator. En este árbol no existe
 el productor de confirmación US5 para aviso BUYER; ese evento queda no verificado.
+
+## US10.8 — recorrido vendedor-comprador
+
+Los flujos de componentes con Chromium cubren consulta de «Mis inmuebles»,
+edición/cancelación, validación, reintento, pausa/reactivación, filtros, retirada,
+propuestas, avisos y tarjeta antigua. Auth/API se sustituyen por fixtures en
+esta capa. Los viewports 390×844 y 1280×900 y acciones por teclado se emulan en
+Chromium de escritorio; no equivalen a probar hardware móvil.
+
+La causa UI del error 409 era su ubicación dentro de `.buyer-swipe-card`: ante
+un anuncio cerrado, el backend responde 409 y el refresh elimina esa tarjeta,
+desmontando también su alerta. `BuyerHome` ahora renderiza el mensaje en la
+región del explorador, fuera de la tarjeta; la regresión de componente y el E2E
+verifican que el alert permanece visible y que no se crea el interés.
+
+La ejecución única de `python -m qa.run --suite all` pasó componentes 24/24 y
+E2E 9/9; `npm test` pasó 39/39, lint y build correctos. Las pruebas de navegador
+usan Auth/Firestore Emulator y Azurite locales, o fixtures donde se indica; no
+se usaron servicios de producción ni dispositivos físicos. El resumen y los
+límites están en [frontend README](../frontend/README.md) y
+[resultado.md](../resultado.md).
+
+## US11.8 — recorrido completo de comunicación
+
+`/conversaciones` y `/conversaciones/{id}` están integradas con las rutas de
+match y notificaciones. El chat cancela las solicitudes de historial y envío al
+cambiar de conversación o salir; cada conversación se monta con su propio
+estado. Los mensajes anuncian estados pendiente/fallido/confirmado, el polling
+actualiza cada cinco segundos mientras la pestaña está visible y el contenido
+se renderiza como texto. Los avisos `MESSAGE` enlazan al detalle; el GET de
+conversación sigue siendo la comprobación de permisos del servidor.
+
+La suite `frontend/component/flows.spec.mjs` monta la SPA real en Chromium con
+Auth/API locales simulados. Sus ocho casos US11.8 verifican Buyer y Seller,
+envío/respuesta, polling, `before`, retry con el mismo UUID, notificación/404,
+cancelación al cambiar de chat, logout/re-login de ambos roles, expiración,
+HTML literal, teclado y viewports de 390×844 y 1280×900. La desconexión de envío
+y el polling retenido al cerrar sesión se inyectan en el harness; se comprueba
+el estado final de la UI y las solicitudes canceladas.
+
+Resultado verificado: suite Chromium **32/32**, `npm test` **42/42**, lint y
+build pasan. UI verificada con fixtures, no con Auth/Firestore reales desde el
+navegador. Los contratos backend, permisos, persistencia, secuencias e
+idempotencia de US11.7 ya se verificaron con Auth/Firestore Emulator; no se
+repitieron en US11.8. No se probó push, hardware móvil ni servicios reales.
+El informe por CA está en [frontend README](../frontend/README.md) y
+[resultado.md](../resultado.md).
+
+## US13.6 — preferencias y apertura de avisos de vivienda
+
+El recorrido existente de Chromium `US 13.1`/`US 13.2` valida la carga y cambio
+de alertas, reintento, aislamiento Seller, apertura de `PROPERTY_MATCH` con
+datos actuales, revalidación de vivienda, continuación sin decidir, 404 y retry
+de error temporal. Resultado: **11/11** casos relevantes; `npm test` **48/48**,
+lint correcto y build correcto. La UI usa fixtures locales de Auth/API, por lo
+que no simula persistencia Firestore desde el navegador. El estado del aviso y
+la consulta de elegibilidad se verifican aparte con Firestore Emulator; Azure
+Blob se mockea en la publicación. No se probó hardware móvil ni servicios reales.
+Detalle por CA: [US13 backend](us13_backend.md), [frontend README](../frontend/README.md)
+y [resultado.md](../resultado.md).
 
 <details>
 <summary>Historial anterior a US4 (conservado como referencia)</summary>

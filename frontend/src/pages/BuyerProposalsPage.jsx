@@ -2,8 +2,11 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getProposal, getProposals, resolveProposal } from '../api/properties'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { RefreshButton } from '../components/RefreshButton'
+import { PresentationProfileIdentity } from '../components/PresentationProfileIdentity'
 import { PropertyDetails, PropertyGallery, PropertyPrice } from '../components/PropertyDetails'
 import { useAuth } from '../hooks/useAuth'
+import { useVisiblePolling } from '../hooks/useVisiblePolling'
 
 const dateFormat = new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium' })
 const statusLabels = { PENDING: 'Pendiente', ACCEPTED: 'Aceptada', REJECTED: 'Rechazada', CANCELLED: 'Cancelada' }
@@ -97,7 +100,9 @@ function ProposalCard({ proposal, expireSession, refreshEpoch }) {
             <p className="property-card__location">{detail.listing.city} · <strong><PropertyPrice value={detail.listing.price} monthly /></strong></p>
             {(detail.status === 'ACCEPTED' || detail.listing.availability === 'CLOSED') && <p className="property-availability">Anuncio cerrado</p>}
             <dl className="buyer-matches__metadata">
-              <div><dt>Vendedor</dt><dd>{detail.seller?.name || 'No disponible'}</dd></div>
+              <div><dt>Vendedor</dt><dd>
+                <PresentationProfileIdentity uid={detail.seller?.id} name={detail.seller?.name || 'No disponible'} />
+              </dd></div>
               <div><dt>Recibida</dt><dd><time dateTime={detail.created_at}>{dateFormat.format(new Date(detail.created_at))}</time></dd></div>
               <div><dt>Estado</dt><dd>{statusLabels[detail.status] || detail.status}</dd></div>
             </dl>
@@ -131,7 +136,7 @@ export function BuyerProposalsPage() {
   const [refreshEpoch, setRefreshEpoch] = useState(0)
   const request = useRef(null)
 
-  const load = useCallback((nextCursor = null) => {
+  const load = useCallback((nextCursor = null, quiet = false) => {
     if (request.current) return
     const controller = new AbortController()
     request.current = controller
@@ -142,9 +147,15 @@ export function BuyerProposalsPage() {
         return
       }
       if (!ok || !Array.isArray(data?.items)) throw new Error()
-      setItems((previous) => nextCursor ? [...previous, ...data.items] : data.items)
+      setItems((previous) => {
+        if (nextCursor) return [...previous, ...data.items]
+        if (!quiet) return data.items
+        const currentIds = new Set(data.items.map((proposal) => proposal.id))
+        return [...data.items, ...previous.filter((proposal) => !currentIds.has(proposal.id))]
+      })
       if (!nextCursor) setRefreshEpoch((previous) => previous + 1)
       setCursor(data.next_cursor || null)
+      setError('')
     }).catch(() => {
       if (!controller.signal.aborted) setError('No se pudieron cargar las propuestas. Inténtalo de nuevo.')
     }).finally(() => {
@@ -163,6 +174,8 @@ export function BuyerProposalsPage() {
     }
   }, [load])
 
+  useVisiblePolling(() => load(null, true))
+
   function reload(nextCursor = null) {
     setLoading(true)
     setError('')
@@ -176,7 +189,7 @@ export function BuyerProposalsPage() {
         <Link className="btn btn--ghost uniform-action dashboard-back-link" to="/comprador/matches"><span aria-hidden="true">&larr;</span> Volver a mis matches</Link>
         <div className="buyer-matches__heading">
           <h1 className="home-page__title">Propuestas recibidas</h1>
-          <button type="button" className="btn btn--ghost" disabled={loading} onClick={() => reload()}>Actualizar</button>
+          <RefreshButton label="Actualizar propuestas" disabled={loading} onClick={() => reload()} />
         </div>
         {items.length > 0 && <ul className="buyer-matches__list" role="list">{items.map((item) => <li key={item.id}><ProposalCard proposal={item} expireSession={expireSession} refreshEpoch={refreshEpoch} /></li>)}</ul>}
         {loading && <p className="property-explorer__message" role="status">Cargando propuestas…</p>}

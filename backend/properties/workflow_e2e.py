@@ -1,5 +1,6 @@
 """E2E de candidaturas, filtros y propuestas simultáneas en dos viviendas."""
 from datetime import timedelta
+from unittest.mock import patch
 
 from accounts import repository
 from properties.test_discovery import STAMP
@@ -26,6 +27,56 @@ class WorkflowBrowserTests(BrowserFixture):
         self.assertEqual({key: "PASS"}, {doc: row["value"] for doc, row in self.rows("swipes").items()})
         self.assertTrue(all(value is None for value in repository.get_search_preferences(self.uids["buyer"]).values()))
         self.assertTrue(all(value is None for value in repository.get_search_preferences(self.uids["other"]).values()))
+
+    def test_alert_preferences_publication_notification_and_exploration(self):
+        compatible_title = "Piso compatible con avisos"
+        incompatible_title = "Piso incompatible con avisos"
+        disabled_title = "Piso publicado con avisos desactivados"
+        self.browser("workflows", "alerts-setup")
+        self.assertEqual(repository.get_search_preferences(self.uids["buyer"])["max_price"], "1000.00")
+        self.assertTrue(repository.get_exploration_alerts(self.uids["buyer"])["enabled"])
+
+        with patch("accounts.repository._schedule_publication_event_processing"):
+            compatible_id, _ = self.publish(title=compatible_title, price="950.50")
+            incompatible_id, _ = self.publish(title=incompatible_title, price="1500.00")
+        for listing_id in (compatible_id, incompatible_id):
+            event_id = f"publication_event_{listing_id}"
+            self.assertEqual(repository.process_publication_events(limit=1, event_id=event_id), 1)
+            self.assertTrue(self.collections["publication_events"].document(event_id).get().to_dict()["processed"])
+
+        notices = [
+            row for row in self.rows("notifications").values()
+            if row.get("recipient_uid") == self.uids["buyer"] and row.get("type") == "PROPERTY_MATCH"
+        ]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]["listing_id"], compatible_id)
+        compatible_result = self.collections["publication_events"].document(
+            f"publication_event_{compatible_id}"
+        ).collection("results").document(self.uids["buyer"]).get().to_dict()
+        incompatible_result = self.collections["publication_events"].document(
+            f"publication_event_{incompatible_id}"
+        ).collection("results").document(self.uids["buyer"]).get().to_dict()
+        self.assertEqual(compatible_result["outcome"], "NOTIFIED")
+        self.assertEqual(incompatible_result["outcome"], "SKIPPED")
+        self.assertEqual(incompatible_result["reason"], "PREFERENCES_MISMATCH")
+        self.browser("workflows", "alerts-open")
+
+        with patch("accounts.repository._schedule_publication_event_processing"):
+            disabled_id, _ = self.publish(title=disabled_title, price="950.50")
+        disabled_event_id = f"publication_event_{disabled_id}"
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=disabled_event_id), 1)
+        self.assertTrue(
+            self.collections["publication_events"].document(disabled_event_id).get().to_dict()["processed"]
+        )
+        self.assertEqual(len(self.rows("notifications")), 1)
+        self.assertFalse(repository.get_exploration_alerts(self.uids["buyer"])["enabled"])
+        self.assertTrue(all(value is None for value in repository.get_search_preferences(self.uids["buyer"]).values()))
+        self.assertFalse(repository.get_exploration_alerts(self.uids["other"])["enabled"])
+        self.assertTrue(all(value is None for value in repository.get_search_preferences(self.uids["other"]).values()))
+        self.assertNotIn(
+            repository.decision_key(self.uids["buyer"], compatible_id),
+            self.rows("swipes"),
+        )
 
     def test_two_homes_keep_independent_proposal_status(self):
         self.seed("second", "seller", title="Piso todavía disponible")

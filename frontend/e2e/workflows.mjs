@@ -39,12 +39,12 @@ async function matches() {
   await buyer.click('No me interesa')
   await buyer.text('Piso para confirmar')
   await buyer.keyboardClick('Me interesa')
-  await buyer.text('Interés enviado')
+  await buyer.text('Piso luminoso')
   await open(buyer, buyerPath)
   await buyer.text(noMatches)
   await other.text('Piso para rechazar')
   await other.click('Me interesa')
-  await other.text('Interés enviado')
+  await other.text('Piso para confirmar')
   await open(seller, sellerPath)
   await selectHome(seller, 'Piso para rechazar')
   await open(unrelated, sellerPath)
@@ -58,7 +58,10 @@ async function matches() {
   await seller.text('Candidatura rechazada.')
   await selectHome(seller, 'Piso para confirmar')
   await seller.click('Me interesa: Cuenta buyer, Piso para confirmar')
-  await seller.text('Match confirmado.')
+  await waitFor(() => seller.evaluate(() =>
+    [...document.querySelectorAll('#seller-panel-confirmed:not([hidden]) li h3')]
+      .some((candidate) => candidate.querySelector('.presentation-profile-identity__name')?.textContent.trim() === 'Cuenta buyer')),
+  'comprador en Confirmados')
   await open(buyer, buyerPath)
   await buyer.text('Piso para confirmar')
   await open(other, buyerPath)
@@ -110,17 +113,117 @@ async function preferences() {
   assert.equal(await buyer.evaluate(() => document.body.innerText.includes('Piso descartado')), false)
 }
 
+async function toggleAlertsWithKeyboard(tab) {
+  await tab.evaluate(() => document.querySelector('.preferences-alerts input').focus())
+  await tab.send('Input.dispatchKeyEvent', {
+    type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32,
+  })
+  await tab.send('Input.dispatchKeyEvent', {
+    type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32,
+  })
+}
+
+async function alertsSetup() {
+  const buyer = await account('buyer', mobile)
+
+  await buyer.text('Piso luminoso')
+  await buyer.click('Filtros')
+  await waitFor(() => buyer.evaluate(() => Boolean(document.querySelector('#pref-max-price'))), 'preferencias del explorador')
+  await buyer.fill('#pref-max-price', '1000')
+  await buyer.keyboardClick('Aplicar filtros')
+  await waitFor(() => buyer.evaluate(() => !document.querySelector('[role=dialog]')), 'guardar filtros del explorador')
+  await buyer.click('Filtros')
+  await waitFor(() => buyer.evaluate(() => document.querySelector('#pref-max-price')?.value === '1000.00'), 'filtro guardado')
+  await toggleAlertsWithKeyboard(buyer)
+  await waitFor(() => buyer.evaluate(() => document.querySelector('.preferences-alerts input')?.checked), 'activar avisos con teclado')
+  await buyer.click('Cancelar', '[role=dialog]')
+
+  await open(buyer, '/comprador/inicio')
+  await buyer.click('Filtros')
+  await waitFor(() => buyer.evaluate(() =>
+    document.querySelector('#pref-max-price')?.value === '1000.00' &&
+    document.querySelector('.preferences-alerts input')?.checked), 'misma preferencia en exploración')
+  await buyer.text('Solo se evalúan publicaciones posteriores a la activación')
+  await buyer.click('Cancelar', '[role=dialog]')
+  const beforeActivationReload = await buyer.evaluate(() => performance.timeOrigin)
+  await buyer.send('Page.reload', { ignoreCache: true })
+  await waitFor(() => buyer.evaluate((value) => performance.timeOrigin !== value, beforeActivationReload), 'recargar preferencias activas')
+  await buyer.click('Filtros')
+  await waitFor(() => buyer.evaluate(() =>
+    document.querySelector('#pref-max-price')?.value === '1000.00' &&
+    document.querySelector('.preferences-alerts input')?.checked), 'avisos persistidos tras recargar')
+  await buyer.click('Cancelar', '[role=dialog]')
+
+}
+
+async function alertsOpen() {
+  const buyer = await account('buyer', mobile)
+  const compatibleTitle = 'Piso compatible con avisos'
+  await open(buyer, '/notificaciones')
+  await buyer.text(compatibleTitle)
+  await buyer.click('Ver vivienda')
+  await buyer.text(compatibleTitle)
+  await assertNoOverflow(buyer, 390)
+
+  await buyer.click('Filtros')
+  await buyer.fill('#pref-max-price', '100')
+  await buyer.keyboardClick('Aplicar filtros')
+  await waitFor(() => buyer.evaluate(() => !document.querySelector('[role=dialog]')), 'actualizar filtro en exploración')
+  await open(buyer, '/notificaciones')
+  await buyer.click('Ver vivienda')
+  await buyer.text('Esta vivienda ya no está disponible en tu explorador.')
+  await buyer.click('Continuar explorando')
+
+  await buyer.click('Filtros')
+  await buyer.keyboardClick('Restablecer filtros')
+  await buyer.text('Filtros restablecidos.')
+  assert.equal(await buyer.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+  assert.equal(await buyer.evaluate(() => document.querySelector('#pref-max-price').value), '')
+  await buyer.click('Cancelar', '[role=dialog]')
+  await open(buyer, '/mi-perfil')
+  await buyer.text('Datos de la cuenta')
+  await buyer.keyboardClick('Editar preferencias')
+  await waitFor(() => buyer.evaluate(() =>
+    document.querySelector('.preferences-alerts input')?.checked &&
+    document.querySelector('#pref-max-price')?.value === ''), 'preferencia restablecida visible en perfil')
+  await toggleAlertsWithKeyboard(buyer)
+  await waitFor(() => buyer.evaluate(() => !document.querySelector('.preferences-alerts input')?.checked), 'desactivar avisos con teclado')
+  await buyer.text('Avisos desactivados.')
+  await buyer.click('Cancelar', '[role=dialog]')
+
+  await open(buyer, '/comprador/inicio')
+  const beforeDeactivationReload = await buyer.evaluate(() => performance.timeOrigin)
+  await buyer.send('Page.reload', { ignoreCache: true })
+  await waitFor(() => buyer.evaluate((value) => performance.timeOrigin !== value, beforeDeactivationReload), 'recargar preferencias desactivadas')
+  await buyer.click('Filtros')
+  await waitFor(() => buyer.evaluate(() =>
+    document.querySelector('.preferences-alerts input')?.checked === false), 'desactivación persistida tras recargar')
+  await buyer.click('Cancelar', '[role=dialog]')
+
+  await open(buyer, '/notificaciones')
+  await buyer.text(compatibleTitle)
+  await assertNoOverflow(buyer, 390)
+
+  const desktop = await account('buyer')
+  await open(desktop, '/comprador/inicio')
+  await desktop.click('Filtros')
+  await waitFor(() => desktop.evaluate(() =>
+    document.querySelector('.preferences-alerts input')?.checked === false), 'alertas desactivadas en escritorio')
+  await desktop.text('Solo se evalúan publicaciones posteriores a la activación')
+  await assertNoOverflow(desktop, 1280)
+}
+
 async function independent() {
   const seller = await account('seller')
   const buyer = await account('buyer')
   const other = await account('other')
   await open(seller, sellerPath)
   await selectHome(seller, 'Piso luminoso')
-  await seller.click('Matches confirmados')
+  await seller.click('Confirmados')
   await seller.click('Proponer selección: Cuenta buyer, Piso luminoso')
   await seller.text('Propuesta enviada.')
   await selectHome(seller, 'Piso todavía disponible')
-  await seller.click('Matches confirmados')
+  await seller.click('Confirmados')
   await seller.click('Proponer selección: Cuenta other, Piso todavía disponible')
   await seller.text('Pendiente')
 
@@ -141,7 +244,10 @@ async function independent() {
 }
 
 try {
-  await { matches, preferences, 'independent-proposals': independent }[scenario]()
+  await {
+    matches, preferences, 'alerts-setup': alertsSetup, 'alerts-open': alertsOpen,
+    'independent-proposals': independent,
+  }[scenario]()
   console.log(scenario + ': recorrido de navegador correcto')
 } catch (error) {
   await chromium.capture(scenario + '-failed')
