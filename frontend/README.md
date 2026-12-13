@@ -253,6 +253,44 @@ El backend de US6.8 ya verificó aparte persistencia, duplicados concurrentes,
 cambio de contraseña y revocación con Auth/Firestore Emulator. No se desplegó
 Firebase ni se probó en producción en esta US.
 
+## US12.6 — recorrido de presentación desde la interfaz
+
+`/mi-perfil` carga y edita la bio de BUYER y SELLER, permite cancelar un borrador
+y ofrece reintento para la carga fallida. Las fotos se validan por tamaño, tipo
+y firma, se previsualizan, se pueden cancelar, subir, sustituir y eliminar.
+Las presentaciones de terceros se abren desde exploración, matches, candidaturas,
+propuestas y conversación. El diálogo admite Escape y representa la bio como
+texto, no como HTML.
+
+| CA | Prueba y método | Resultado y límite |
+|---|---|---|
+| CA-01 — Presentación propia | `US 12.6 Comprador recupera su perfil...` y `US 12.6 Vendedor valida...`: ambos roles consultan/guardan; se cancela un borrador y se comprueba el máximo de 1000 caracteres. | **Pasa con mocks:** UI y llamadas API locales; no es persistencia remota. |
+| CA-02 — Fotografía propia | Tests Buyer y Seller: selección/preview, añadir, persistir fixture al recargar; test Seller además cancela selección, sustituye y elimina en 390×844. | **Pasa con mocks:** archivos creados en Chromium y API simulada; no sube a Azure. |
+| CA-03 — Consulta relacionada | `US 13.5 abrir una vivienda...`; pruebas US12.6 desde matches BUYER, candidaturas SELLER, propuestas y conversación. | **Pasa con mocks:** se consultan y presentan nombre, rol y bio en los puntos cubiertos. La autorización del servidor se reutiliza de US12.5, verificada con Auth/Firestore Emulator. |
+| CA-04 — Privacidad y permisos | Diálogo de perfil relacionado y logout; `test_authentication_scope_and_live_revocation` y `test_own_profile_legacy_validation_and_new_session` de US12.5. | **Pasa con emuladores + mocks:** backend verifica autorización y propietario; la UI solo se probó con relaciones permitidas, no se inyectó un UID ajeno manualmente. |
+| CA-05 — Campos opcionales | Test de matches muestra la presentación vacía predeterminada; test de perfil Seller parte sin bio ni fotografía. US12.5 verifica cuentas Firestore antiguas. | **Pasa con mocks/emulador:** presentación vacía en UI y compatibilidad backend; servicios reales no probados. |
+| CA-06 — Validaciones | Tests US12.6: bio exacta de 1000 y exceso de 1001; archivo MIME no admitido, firma PNG falsa, tamaño exacto de 5 MiB y exceso. US12.5 cubre validación HTTP con imágenes/bytes reales de fixture. | **Pasa con mocks/emulador:** navegador valida fixtures locales; backend valida con Auth/Firestore Emulator y mock Azure. |
+| CA-07 — Persistencia y errores | Test Buyer simula GET 503 y reintento, PATCH 503 conservando el texto, recarga completa con bio fixture persistida y logout sin datos privados visibles. US12.5 verifica persistencia/rollback en Firestore Emulator. | **Pasa con mocks/emulador:** recarga UI persiste en el adaptador local del harness, no en Firestore desde el navegador; logout comprueba desmontaje y ausencia en DOM, no inspecciona el heap. |
+
+Verificación final: `node --test component/flows.spec.mjs` **40/40**;
+`npm test` **46/46**; `npm run lint` limpio; `npm run build` correcto. El build
+mantiene el aviso existente de chunk JavaScript superior a 500 kB. Chromium usa
+fixtures locales para Auth y APIs; no conecta la UI a servicios reales. Los
+viewports 390×844 y 1280×900 se emularon en navegador de escritorio, no son una
+certificación de hardware móvil. Repetir desde `frontend/`:
+
+```powershell
+$env:SWIPEHOME_E2E_CHROME = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+node --test component/flows.spec.mjs
+npm test
+npm run lint
+npm run build
+```
+
+Contratos, permisos, persistencia real local y fallos del backend están
+documentados en [US12 backend](../Agents%20mds/us12_backend.md); la verificación
+de interfaz no repitió los 305 tests backend de US12.5.
+
 ## Verificación US10.8 — recorrido de gestión de inmuebles
 
 El recorrido de Chromium abre las páginas reales de la SPA con el transporte de

@@ -12,7 +12,7 @@
 
 # Contexto backend de SwipeHome
 
-## Estado vigente — US4, US6, US7.4 y US13.6
+## Estado vigente — US13.6 (13 diciembre 2026)
 
 El backend usa Django 5.2, Firebase Auth y Firestore. No hay ORM, sesiones por
 cookies ni CSRF Django. El usuario confirmó expresamente mantener este stack
@@ -94,6 +94,21 @@ solo a nuevos eventos, recuperación tras fallo inyectado y dos workers
 simultáneos. La hora de activación ahora se devuelve desde el valor persistido
 de `SERVER_TIMESTAMP`, no desde el `update_time` del documento. Evidencia,
 resultados por CA y límites están en [US13 backend](us13_backend.md).
+
+US12.5 verifica los endpoints de presentación propia y consulta autorizada de
+perfil/foto, sin sustituir el perfil de identidad de US6. Se aceptan bio vacía
+o ausente y foto opcional para cuentas antiguas; la bio admite hasta 1000
+caracteres y las imágenes reales JPEG/PNG/WebP hasta 5 MiB. Las consultas
+terceras requieren una vivienda activa, candidatura/match vigente o conversación
+autorizada; el perfil público excluye email y credenciales. La suite completa
+`accounts properties` pasó 305/305 tests con Auth/Firestore Emulator, blobs
+mockeados, y `manage.py check` limpio. Casos y límites en
+[US12 backend](us12_backend.md); Azure real no se probó.
+
+US12.6 verifica la capa de presentación en Chromium con Auth/API mockeadas;
+no cambia el contrato backend ni repite los tests US12.5. Resultado, evidencia
+por CA y límites de persistencia visual en
+[frontend_context.md](frontend_context.md) y [frontend README](../frontend/README.md).
 
 <details>
 <summary>Historial anterior a US4 (conservado como referencia)</summary>
