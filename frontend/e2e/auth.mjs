@@ -45,11 +45,24 @@ try {
   await seller.fill('#password', 'incorrecta')
   await seller.keyboardClick('Iniciar sesión')
   await seller.text('Email o contraseña incorrectos.')
-  await waitFor(async () => await seller.evaluate(() =>
-    !document.querySelector('form button[type=submit]')?.disabled), 'formulario de login disponible')
+  await waitFor(() => seller.evaluate(() => {
+    const submit = document.querySelector('form button[type=submit]')
+    return Boolean(submit && !submit.disabled)
+  }), 'formulario de login disponible')
   await seller.fill('#password', input.newPassword)
-  await seller.click('Iniciar sesión', 'form')
-  await waitFor(async () => await pathOf(seller) === '/vendedor/inicio', 'login del Vendedor')
+  await waitFor(() => seller.evaluate((password) => {
+    const field = document.querySelector('#password')
+    return field?.value === password && !document.querySelector('form [role="alert"]')
+  }, input.newPassword), 'contraseña corregida en el formulario de login')
+  await seller.keyboardClick('Iniciar sesión')
+  await waitFor(async () => {
+    const { path, error } = await seller.evaluate(() => ({
+      path: location.pathname,
+      error: document.querySelector('form [role="alert"]')?.innerText,
+    }))
+    if (error) throw new Error(`Login del Vendedor: ${error}`)
+    return path === '/vendedor/inicio'
+  }, 'login del Vendedor')
   await seller.text('Sin inmuebles publicados')
 
   const beforeReload = await seller.evaluate(() => performance.timeOrigin)
