@@ -7,11 +7,13 @@ import { SearchPreferencesForm } from '../src/components/SearchPreferencesForm'
 import { BuyerHome } from '../src/pages/BuyerHome'
 import { BuyerMatchesPage } from '../src/pages/BuyerMatchesPage'
 import { BuyerProposalsPage } from '../src/pages/BuyerProposalsPage'
+import { ProfilePage } from '../src/pages/ProfilePage'
+import { NotificationsPage } from '../src/pages/NotificationsPage'
 import App from '../src/App'
 import { Journey } from './journey.jsx'
 import '../src/index.css'
 
-const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage, Journey, App }
+const components = { SellerMatchesPage, SellerPropertiesPage, PropertyEdit, SearchPreferencesForm, BuyerHome, BuyerMatchesPage, BuyerProposalsPage, ProfilePage, NotificationsPage, Journey, App }
 const root = createRoot(document.getElementById('root'))
 const deferred = new Map()
 window.confirm = (message) => { window.qa.confirmations.push(message); return window.qa.confirmResult }
@@ -32,9 +34,11 @@ window.qa = {
       <MemoryRouter key={this.mountCount} initialEntries={[options.path || '/']}>
         {name === 'App' ? <Component /> : (
           <Routes>
+            {name === 'NotificationJourney' && <Route path="/notificaciones" element={<NotificationsPage />} />}
+            {name === 'NotificationJourney' && <Route path="/comprador/inicio" element={<BuyerHome />} />}
             {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles/:propertyId/editar" element={<Component />} />}
             {name === 'PropertyEdit' && <Route path="/vendedor/inmuebles" element={<p>Lista de inmuebles</p>} />}
-            <Route path="*" element={<Component />} />
+            {name !== 'NotificationJourney' && <Route path="*" element={<Component />} />}
           </Routes>
         )}
       </MemoryRouter>,
@@ -64,7 +68,9 @@ window.qa = {
       setUser: (user) => { this.auth.user = user },
       logout,
       expireSession: async () => {
+        this.calls.push({ name: 'expireSession', args: [] })
         this.expireCount += 1
+        if (name === 'BuyerHome') return true
         return logout()
       },
     }

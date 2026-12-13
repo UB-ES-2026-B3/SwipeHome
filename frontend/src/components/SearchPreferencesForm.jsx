@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { getFilterOptions, getSearchPreferences, resetSearchPreferences, saveSearchPreferences } from '../api/properties'
 import { FormField } from './FormField'
+import { ExplorationAlerts } from './ExplorationAlerts'
 
 const EMPTY = {
   city: null, postal_code: null, min_price: null, max_price: null,
@@ -223,6 +224,7 @@ export function SearchPreferencesForm({ onCancel, onSaved, onReset, inModal = fa
           </div>
         </form>
       )}
+      <ExplorationAlerts preferences={status === 'loading' || status === 'error' ? null : saved} />
     </div>
   )
 }
