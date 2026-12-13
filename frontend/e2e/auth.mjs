@@ -48,7 +48,7 @@ try {
   await waitFor(async () => await seller.evaluate(() =>
     !document.querySelector('form button[type=submit]')?.disabled), 'formulario de login disponible')
   await seller.fill('#password', input.newPassword)
-  await seller.click('Iniciar sesión', 'form')
+  await seller.keyboardClick('Iniciar sesión')
   await waitFor(async () => await pathOf(seller) === '/vendedor/inicio', 'login del Vendedor')
   await seller.text('Sin inmuebles publicados')
 

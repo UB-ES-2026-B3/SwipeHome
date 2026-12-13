@@ -686,6 +686,7 @@ component('US 8.6 validación accesible y restablecimiento fallido conservan los
   replies: {
     getSearchPreferences: [success({ ...defaults, max_price: '650.00' })],
     getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: false, activated_at: null })],
     resetSearchPreferences: [error(503, 'Error temporal al restablecer.')],
     saveSearchPreferences: [
       success({ ...defaults, max_price: '700.00' }, 'save'),
@@ -728,6 +729,7 @@ component('US 8.6 integración de filtros con el explorador durante guardado y r
     ],
     getSearchPreferences: [success(defaults)],
     getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: false, activated_at: null })],
     saveSearchPreferences: [success({ ...defaults, max_price: '600.00' }, 'save')],
   },
 }, async (tab) => {
@@ -743,6 +745,209 @@ component('US 8.6 integración de filtros con el explorador durante guardado y r
   await tab.text('Piso filtrado')
   assert.deepEqual(await calls(tab, 'decideProperty'), [])
   assert.equal(await disabled(tab, 'button[aria-label="Me interesa"]'), false)
+})
+
+component('US 13.1 avisos en filtros se guardan por separado y evitan envíos repetidos', 'BuyerHome', {
+  replies: {
+    exploreProperties: [success(page([home]))],
+    getSearchPreferences: [success({ ...defaults, min_price: '0.00' })],
+    getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: false, activated_at: null })],
+    setExplorationAlerts: [success({ enabled: true, activated_at: stamp }, 'alert-save')],
+  },
+}, async (tab) => {
+  await tab.text(home.title)
+  await tab.click('Filtros')
+  await tab.text('Sin filtros restrictivos recibirás avisos de nuevas viviendas sin restricciones.')
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.preferences-alerts input'))), 'avisos cargados')
+  await tab.fill('#pref-max-price', '600')
+  await tab.evaluate(() => document.querySelector('.preferences-alerts input').click())
+  await waitFor(async () => (await calls(tab, 'setExplorationAlerts')).length === 1, 'guardado de avisos')
+  assert.equal(await disabled(tab, '.preferences-alerts input'), true)
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), false)
+  await tab.evaluate(() => document.querySelector('.preferences-alerts input').click())
+  assert.deepEqual(await calls(tab, 'setExplorationAlerts'), [[true]])
+  assert.deepEqual(await calls(tab, 'saveSearchPreferences'), [])
+  await release(tab, 'alert-save')
+  await tab.text('Avisos activados.')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+  assert.equal(await tab.evaluate(() => document.querySelector('#pref-max-price').value), '600')
+})
+
+component('US 13.1 perfil refleja servidor y conserva avisos y filtros si falla el guardado', 'ProfilePage', {
+  path: '/mi-perfil',
+  role: 'BUYER',
+  replies: {
+    getOwnPresentation: [success({ id: 'fixture', bio: '', photo_url: null })],
+    getSearchPreferences: [success({ ...defaults, max_price: '650.00' })],
+    getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: true, activated_at: stamp })],
+    setExplorationAlerts: [
+      error(503, 'No se pudieron guardar los avisos.'),
+      success({ enabled: false, activated_at: null }),
+    ],
+  },
+}, async (tab) => {
+  await tab.keyboardClick('Editar preferencias')
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.preferences-alerts input'))), 'avisos cargados')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+  assert.equal(await tab.evaluate(() => document.body.textContent.includes('sin restricciones')), false)
+  await tab.evaluate(() => document.querySelector('.preferences-alerts input').click())
+  await tab.text('No se pudieron guardar los avisos.')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+  assert.equal(await tab.evaluate(() => document.querySelector('#pref-max-price').value), '650.00')
+  await tab.evaluate(() => document.querySelector('.preferences-alerts input').click())
+  await tab.text('Avisos desactivados.')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), false)
+  assert.deepEqual(await calls(tab, 'setExplorationAlerts'), [[false], [false]])
+  assert.deepEqual(await calls(tab, 'resetSearchPreferences'), [])
+  assert.deepEqual(await calls(tab, 'saveSearchPreferences'), [])
+})
+
+component('US 13.1 reintenta la carga de avisos', 'SearchPreferencesForm', {
+  replies: {
+    getSearchPreferences: [success(defaults)],
+    getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [error(503, 'No se pudieron cargar los avisos.'), success({ enabled: true, activated_at: stamp })],
+  },
+}, async (tab) => {
+  await tab.text('No se pudieron cargar los avisos.')
+  await tab.click('Reintentar', 'body')
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.preferences-alerts input'))), 'avisos recargados')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+})
+
+component('US 13.1 vendedores no tienen acceso a avisos desde su perfil', 'ProfilePage', {
+  path: '/mi-perfil',
+  role: 'SELLER',
+  replies: { getOwnPresentation: [success({ id: 'fixture', bio: '', photo_url: null })] },
+}, async (tab) => {
+  await tab.text('Datos de la cuenta')
+  assert.equal(await hasButton(tab, 'Editar preferencias'), false)
+  assert.deepEqual(await calls(tab, 'getExplorationAlerts'), [])
+})
+
+component('US 13.2 abre el aviso con datos actuales y continúa sin repetir la vivienda', 'NotificationJourney', {
+  path: '/notificaciones',
+  replies: {
+    getNotifications: [success(page([
+      { id: 'notice-1', type: 'PROPERTY_MATCH', message: 'Nueva vivienda: título antiguo.', created_at: stamp, data: { inmueble_id: 'home' } },
+      { id: 'notice-2', type: 'MESSAGE', message: 'Mensaje anterior', created_at: stamp, conversation_id: 'chat-1' },
+    ]))],
+    getExplorerProperty: [success({ ...home, title: 'Título actual', photos: ['https://example.com/1.jpg', 'https://example.com/2.jpg'] }, 'detail')],
+    exploreProperties: [success(page([home], 'next')), success(page([{ ...home, id: 'next-home', title: 'Otra vivienda' }]))],
+  },
+}, async (tab) => {
+  await tab.text('Nueva vivienda: título antiguo.')
+  await tab.text('Mensaje anterior')
+  assert.equal(await tab.evaluate(() => document.querySelector('[aria-label="Abrir conversación"]').getAttribute('href')), '/conversaciones/chat-1')
+  assert.equal(await tab.evaluate(() => document.querySelector('time').dateTime), stamp)
+  await tab.click('Ver vivienda')
+  await tab.text('Cargando viviendas…')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  assert.deepEqual(await calls(tab, 'exploreProperties'), [])
+  await release(tab, 'detail')
+  await tab.text('Título actual')
+  await tab.text('Descripción del inmueble')
+  assert.equal(await tab.evaluate(() => document.querySelector('.property-card__gallery img').getAttribute('src')), 'https://example.com/1.jpg')
+  await tab.click('Fotografía siguiente')
+  assert.equal(await tab.evaluate(() => document.querySelector('.property-card__gallery img').getAttribute('src')), 'https://example.com/2.jpg')
+  assert.deepEqual(await calls(tab, 'getExplorerProperty'), [['home', {}]])
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  await tab.click('Continuar explorando')
+  await tab.text('Otra vivienda')
+  assert.deepEqual(await calls(tab, 'exploreProperties'), [[null], ['next']])
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+})
+
+component('US 13.2 una decisión sobre el aviso usa los controles normales', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [success(home)],
+    decideProperty: [success({ decision: { listing_id: 'home', value: 'PASS' }, match: null })],
+    exploreProperties: [success(page([home, { ...home, id: 'other', title: 'Siguiente vivienda' }]))],
+  },
+}, async (tab) => {
+  await tab.text(home.title)
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  await tab.click('No me interesa')
+  await tab.text('Siguiente vivienda')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [['home', 'PASS']])
+})
+
+component('US 13.2 aviso no disponible permite continuar explorando', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [error(404, { code: 'PROPERTY_NOT_AVAILABLE_IN_EXPLORER', message: 'No disponible' })],
+    exploreProperties: [success(page([{ ...home, id: 'other', title: 'Otra vivienda' }]))],
+  },
+}, async (tab) => {
+  await tab.text('Esta vivienda ya no está disponible en tu explorador.')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  await tab.click('Continuar explorando')
+  await tab.text('Otra vivienda')
+})
+
+component('US 13.2 una vivienda del aviso deja de estar disponible al actualizarse', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [success(home)],
+    getExplorerListingDetail: [error(404, 'No disponible')],
+    exploreProperties: [success(page([{ ...home, id: 'other', title: 'Otra vivienda' }]))],
+  },
+}, async (tab) => {
+  await tab.text(home.title)
+  await tab.text('Esta vivienda ya no está disponible en tu explorador.')
+  assert.deepEqual(await calls(tab, 'exploreProperties'), [])
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  await tab.click('Continuar explorando')
+  await tab.text('Otra vivienda')
+})
+
+component('US 13.2 permite reintentar un error al consultar la vivienda', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [error(503, 'Error temporal.'), success(home)],
+  },
+}, async (tab) => {
+  await tab.text('Error temporal.')
+  await tab.click('Reintentar')
+  await tab.text(home.title)
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  assert.equal((await calls(tab, 'getExplorerProperty')).length, 2)
+})
+
+component('US 13.2 descarta respuestas antiguas tras cambiar filtros', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [
+      success({ ...home, title: 'Vivienda antigua' }, 'old-detail'),
+      success({ ...home, title: 'Vivienda actualizada' }),
+    ],
+    getSearchPreferences: [success(defaults)],
+    getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: true, activated_at: stamp })],
+    resetSearchPreferences: [success(defaults)],
+  },
+}, async (tab) => {
+  await waitFor(async () => (await calls(tab, 'getExplorerProperty')).length === 1, 'consulta inicial')
+  await tab.click('Filtros')
+  await tab.click('Restablecer filtros')
+  await tab.text('Vivienda actualizada')
+  await release(tab, 'old-detail')
+  assert.equal(await tab.evaluate(() => document.body.textContent.includes('Vivienda antigua')), false)
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+})
+
+component('US 13.2 caducidad de sesión al consultar el aviso', 'BuyerHome', {
+  path: '/comprador/inicio?aviso=home',
+  replies: {
+    getExplorerProperty: [error(401, 'Sesión caducada.')],
+  },
+}, async (tab) => {
+  await waitFor(async () => (await calls(tab, 'expireSession')).length === 1, 'sesión caducada')
+  assert.deepEqual(await calls(tab, 'decideProperty'), [])
+  assert.deepEqual(await calls(tab, 'exploreProperties'), [])
 })
 
 component('US 13.5 abrir una vivienda muestra su ficha y el perfil del vendedor', 'App', {

@@ -232,6 +232,14 @@ export function NotificationsPage() {
                         )}
                       </div>
                     )}
+                    {notification.type === 'PROPERTY_MATCH' && user?.role === 'BUYER' && (
+                      typeof notification.data?.inmueble_id === 'string' && notification.data.inmueble_id
+                        ? <Link className="btn btn--ghost notification-card__action"
+                          to={`/comprador/inicio?aviso=${encodeURIComponent(notification.data.inmueble_id)}`}>
+                          Ver vivienda
+                        </Link>
+                        : <p role="alert">Este aviso no contiene una vivienda disponible.</p>
+                    )}
                     {notification.type === 'MESSAGE' && notification.conversation_id && (
                       <Link
                         className="btn btn--ghost"

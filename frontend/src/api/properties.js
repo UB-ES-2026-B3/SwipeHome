@@ -89,6 +89,8 @@ export function getExplorerListingDetail(listingId, signal) {
   })
 }
 
+export const getExplorerProperty = getExplorerListingDetail
+
 function getMatchPage(path, cursor, signal, propertyId) {
   const query = new URLSearchParams({ limit: '20' })
   if (cursor) query.set('cursor', cursor)
@@ -148,6 +150,18 @@ export function decideProperty(propertyId, decision) {
 
 export function getSearchPreferences() {
   return authenticatedRequest('/api/exploracion/filtros', { method: 'GET' })
+}
+
+export function getExplorationAlerts() {
+  return authenticatedRequest('/api/exploracion/alertas', { method: 'GET' })
+}
+
+export function setExplorationAlerts(enabled) {
+  return authenticatedRequest('/api/exploracion/alertas', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
 }
 
 export function saveSearchPreferences(preferences) {
