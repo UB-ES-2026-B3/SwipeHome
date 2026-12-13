@@ -45,10 +45,17 @@ try {
   await seller.fill('#password', 'incorrecta')
   await seller.keyboardClick('Iniciar sesión')
   await seller.text('Email o contraseña incorrectos.')
-  await waitFor(async () => await seller.evaluate(() =>
-    !document.querySelector('form button[type=submit]')?.disabled), 'formulario de login disponible')
   await seller.fill('#password', input.newPassword)
-  await seller.keyboardClick('Iniciar sesión')
+  // Tras el error, comprueba los campos y envía el formulario sin depender del foco.
+  await waitFor(() => seller.evaluate((email, password) => {
+    const submit = document.querySelector('form button[type=submit]:enabled')
+    if (!submit || submit.form.elements.email.value !== email ||
+        submit.form.elements.password.value !== password || submit.form.querySelector('[role=alert]')) {
+      return false
+    }
+    submit.form.requestSubmit(submit)
+    return true
+  }, input.sellerEmail, input.newPassword), 'reenvío del login con las credenciales corregidas')
   await waitFor(async () => await pathOf(seller) === '/vendedor/inicio', 'login del Vendedor')
   await seller.text('Sin inmuebles publicados')
 
