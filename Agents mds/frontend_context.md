@@ -1,6 +1,6 @@
 # Contexto frontend de SwipeHome
 
-## Integración y verificación vigente US7.4 — 10 noviembre 2026
+## Integración y verificación vigente US13.6
 
 La autenticación vigente sigue siendo Firebase Auth con ID token Bearer y
 revocación US6.
@@ -107,6 +107,19 @@ idempotencia de US11.7 ya se verificaron con Auth/Firestore Emulator; no se
 repitieron en US11.8. No se probó push, hardware móvil ni servicios reales.
 El informe por CA está en [frontend README](../frontend/README.md) y
 [resultado.md](../resultado.md).
+
+## US13.6 — preferencias y apertura de avisos de vivienda
+
+El recorrido existente de Chromium `US 13.1`/`US 13.2` valida la carga y cambio
+de alertas, reintento, aislamiento Seller, apertura de `PROPERTY_MATCH` con
+datos actuales, revalidación de vivienda, continuación sin decidir, 404 y retry
+de error temporal. Resultado: **11/11** casos relevantes; `npm test` **48/48**,
+lint correcto y build correcto. La UI usa fixtures locales de Auth/API, por lo
+que no simula persistencia Firestore desde el navegador. El estado del aviso y
+la consulta de elegibilidad se verifican aparte con Firestore Emulator; Azure
+Blob se mockea en la publicación. No se probó hardware móvil ni servicios reales.
+Detalle por CA: [US13 backend](us13_backend.md), [frontend README](../frontend/README.md)
+y [resultado.md](../resultado.md).
 
 <details>
 <summary>Historial anterior a US4 (conservado como referencia)</summary>

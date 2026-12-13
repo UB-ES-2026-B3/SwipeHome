@@ -12,7 +12,7 @@
 
 # Contexto backend de SwipeHome
 
-## Estado vigente — US4, US6 y US7.4 (10 noviembre 2026)
+## Estado vigente — US4, US6, US7.4 y US13.6
 
 El backend usa Django 5.2, Firebase Auth y Firestore. No hay ORM, sesiones por
 cookies ni CSRF Django. El usuario confirmó expresamente mantener este stack
@@ -85,6 +85,15 @@ emulados. No se usaron servicios reales ni hardware móvil.
 US5 contiene el endpoint de confirmación del vendedor, pero no un productor
 de avisos de confirmación para BUYER. La consulta de un aviso BUYER previamente persistido
 sí está cubierta con Firestore Emulator; su creación desde US5 no está verificada.
+
+US13.6 verifica la configuración privada de alertas BUYER, la evaluación
+idempotente de `PROPERTY_PUBLISHED` y la revalidación de viviendas desde avisos.
+La suite `accounts properties` pasó 313 tests con Auth/Firestore Emulator;
+Azure Blob se simula. Se cubren filtros aislados/combinados, cambios aplicados
+solo a nuevos eventos, recuperación tras fallo inyectado y dos workers
+simultáneos. La hora de activación ahora se devuelve desde el valor persistido
+de `SERVER_TIMESTAMP`, no desde el `update_time` del documento. Evidencia,
+resultados por CA y límites están en [US13 backend](us13_backend.md).
 
 <details>
 <summary>Historial anterior a US4 (conservado como referencia)</summary>

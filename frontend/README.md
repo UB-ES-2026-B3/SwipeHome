@@ -303,3 +303,19 @@ se usaron credenciales/servicios de producción ni hardware móvil físico. Azur
 real no se probó, no se cambiaron dependencias y `npm audit` no se ejecutó.
 Detalle por CA: [resultado.md](../resultado.md) y
 [docs/TESTING.md](../docs/TESTING.md).
+
+## US13.6 — preferencias y apertura de avisos de vivienda
+
+Se validó en Chromium la sección de preferencias y el acceso a la vivienda desde
+`PROPERTY_MATCH`: carga/reintento de preferencias, activación independiente de
+filtros, permisos de Seller, datos actuales, fotografías, continuación sin
+decidir, estado no disponible y retry de error temporal. Los casos existentes
+son `US 13.1` y `US 13.2` en `component/flows.spec.mjs`.
+
+Ejecución: `node --test --test-name-pattern='US 13.1|US 13.2' component/flows.spec.mjs`
+**11/11**, `npm test` **48/48**, `npm run lint` correcto y `npm run build`
+correcto. El build mantiene el aviso de bundle JS superior a 500 kB. Chromium
+usa API/Auth fixtures, así que la persistencia se verifica por separado en
+Firestore Emulator desde la suite backend; no se usó Firebase/Azure real.
+Los límites por criterio están en [US13 backend](../Agents%20mds/us13_backend.md)
+y [resultado.md](../resultado.md).

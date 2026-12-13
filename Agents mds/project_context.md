@@ -7,7 +7,7 @@
 
 # Contexto del proyecto SwipeHome
 
-## Estado vigente — US4, US6 y US7.4 (10 noviembre 2026)
+## Estado vigente — US4, US6, US7.4 y US13.6
 
 El stack vigente es Django con Firebase Auth y Firestore. La implementación
 de US 4.4–4.7 sobre ese stack fue autorizada explícitamente por el usuario.
@@ -29,6 +29,15 @@ pueden tener match con la misma vivienda.
 | US 7.4 | Lectura privada de avisos para BUYER y SELLER, pantalla, paginación, errores, estados vacíos y persistencia del aviso de interés. |
 | US 6.8 | Verificación de perfil, cambio de contraseña y logout para BUYER/SELLER; concurrencia, integridad y continuidad probadas con emuladores. |
 | US 6.9 | Recorrido de perfil y logout para ambos roles verificado en navegador con Auth Emulator y API interceptada; cobertura de persistencia backend reutilizada de US6.8. |
+| US13.6 | Verificación de alertas de exploración, evaluación de publicaciones, reintentos, concurrencia y acceso a vivienda desde aviso. |
+
+US13.6 pasó 313 tests backend con Firestore Emulator; Azure Blob se simuló.
+Los 11 flujos relevantes de Chromium, 48 tests Node, lint y build también
+pasaron. Las APIs y la persistencia se verificaron en backend; el navegador usó
+fixtures locales. La concurrencia se sincronizó con dos workers/hilos dentro
+del mismo proceso, no con dos procesos de sistema operativo. Ver detalle por CA
+en [US13 backend](us13_backend.md), [backend README](../backend/README.md) y
+[resultado.md](../resultado.md).
 
 Verificación US 4.9: 166 pruebas correctas con Auth y Firestore Emulator, sin
 omisiones. Contra los CA oficiales, CA-03 a CA-06 pasan en la API/persistencia;

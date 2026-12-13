@@ -1,4 +1,61 @@
-﻿# Revisión de US 3.4, 3.5 y 3.6
+# Resultado US13.6 — preferencias, coincidencias y avisos
+
+## Evidencia por criterio de aceptación
+
+| Criterio | Prueba y comprobación | Resultado |
+|---|---|---|
+| CA-01 | `FirestoreAlertsTests.test_alert_preferences_transition_is_private_and_persistent`: GET/PUT, reintento, desactivación/reactivación y recarga de configuración propia. | Pasa con Firestore Emulator; Auth/rol simulado en estas peticiones. |
+| CA-02 | `test_end_to_end_publication_event_notifies_eligible_buyer_and_skips_retroactive`: publicación nueva compatible y exclusión de activación posterior. `test_editing_and_reactivating_listing_does_not_create_publication_event`. | Pasa con Firestore Emulator y mock Azure Blob. |
+| CA-03 | `test_each_filter_and_filter_combinations_control_new_publication_notices` cubre cada filtro y combinaciones; `test_inactive_and_already_decided_properties_do_not_create_notices` cubre PAUSED y PASS. | Pasa con Firestore Emulator. |
+| CA-04 | `test_updated_filters_apply_to_future_events_without_revisiting_completed_skip`: filtro actualizado aplicado al nuevo evento; el SKIPPED completado no se reabre. | Pasa con Firestore Emulator. |
+| CA-05 | `test_explorer_listing_detail_returns_200_or_404_for_all_ineligibility_reasons` y Chromium `US 13.2 abre el aviso con datos actuales...`. | Pasa con Firestore Emulator y fixtures de UI. |
+| CA-06 | Prueba backend de 404 para vivienda no elegible; Chromium `US 13.2 aviso no disponible...` y `US 13.2 permite reintentar...`. | Pasa con Firestore Emulator y errores API simulados en UI. |
+| CA-07 | `test_processing_failure_is_resumable_without_partial_or_duplicate_notice` y `test_simultaneous_workers_create_one_notice_and_finish_event`; se comprueba estado final en Firestore. | Pasa con Firestore Emulator; concurrencia real entre dos hilos/workers, no dos procesos de sistema operativo. |
+| CA-08 | `ExplorationAlertsApiTests.test_requires_authentication_and_buyer_role` y aislamiento entre dos cuentas en `test_alert_preferences_transition_is_private_and_persistent`. | Pasa; credenciales/roles mockeados en tests HTTP y documentos aislados en Firestore Emulator. |
+| CA-09 | Persistencia tras GET y recuperación tras fallo inyectado; se inspeccionan `attempts`, resultado, evento y número final de avisos. | Pasa con Firestore Emulator; el fallo ocurre antes del commit, no simula indisponibilidad de red real ni respuesta perdida tras commit. |
+
+## Resultado y límites
+
+La suite solicitada `manage.py test accounts properties` finalizó con **313/313
+tests correctos**, sin omisiones, usando Firebase Auth y Firestore Emulator en
+proyecto demo. Azure Blob se simuló. La suite enfocada `properties.test_alerts`
+pasó 23/23. Chromium pasó 11/11 flujos de preferencias/avisos; `npm test` pasó
+48/48; lint y build terminaron correctamente. El build aún muestra aviso de
+bundle JavaScript >500 kB. Las pruebas de navegador usan fixtures Auth/API; no
+demuestran persistencia Firestore desde la UI. No se usaron servicios ni
+credenciales reales ni se probaron dispositivos físicos.
+
+Se corrigió un defecto real: la activación inicialmente devolvía el `update_time`
+del documento, que no coincidía con el valor `SERVER_TIMESTAMP` persistido y
+variaba al volver a leer. Ahora se confirma el timestamp almacenado tras el
+commit y la activación repetida conserva ese valor.
+
+Suposiciones: una vivienda se considera posterior a la activación solo si
+`published_at > activated_at`; los filtros guardados se evalúan cuando se
+procesa el evento y los resultados completados no se recalculan. La prueba de
+concurrencia ejecuta ambos workers simultáneamente en hilos del mismo proceso;
+no verifica aislamiento de procesos del sistema operativo.
+
+Fuera de alcance: reducir el bundle, `npm audit`, despliegue/índices remotos y
+servicios reales. No se cambiaron dependencias. No se creó commit.
+
+Archivos modificados y mensaje propuesto:
+
+- `backend/accounts/repository.py`
+- `backend/properties/test_alerts.py`
+- `backend/README.md`
+- `Agents mds/us13_backend.md`
+- `Agents mds/backend_context.md`
+- `Agents mds/project_context.md`
+- `Agents mds/frontend_context.md`
+- `frontend/README.md`
+- `resultado.md`
+
+`fix(us13.6): verificar y asegurar avisos de exploración idempotentes`
+
+---
+
+# Revisión de US 3.4, 3.5 y 3.6
 
 He revisado la carpeta `Agents mds` y el código de publicación, validación, autenticación y persistencia. **Las tres US son coherentes en su objetivo, pero necesitan concretar el contrato de entrada y la recuperación ante fallos antes de poder considerarse completamente verificables.**
 
