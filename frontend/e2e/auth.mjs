@@ -37,6 +37,8 @@ try {
   await seller.click('Cerrar sesión')
   await waitFor(async () => await pathOf(seller) === '/', 'cierre de sesión del Vendedor')
 
+  const logoutSecond = Math.floor(Date.now() / 1000)
+
   await register(seller, 'comprador', 'Cuenta duplicada', input.buyerEmail, input.newPassword)
   await seller.text('El email ya está registrado.')
 
@@ -45,6 +47,8 @@ try {
   await seller.fill('#password', 'incorrecta')
   await seller.keyboardClick('Iniciar sesión')
   await seller.text('Email o contraseña incorrectos.')
+  // El backend revoca por uid y auth_time en segundos. Evita reutilizar la sesión revocada.
+  await waitFor(() => Math.floor(Date.now() / 1000) > logoutSecond, 'nuevo segundo de autenticación')
   await seller.fill('#password', input.newPassword)
   // Tras el error, comprueba los campos y envía el formulario sin depender del foco.
   await waitFor(() => seller.evaluate((email, password) => {
