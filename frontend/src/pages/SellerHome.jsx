@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom'
 import { getNotifications } from '../api/notifications'
 import { getActiveProperties } from '../api/properties'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { RefreshButton } from '../components/RefreshButton'
+import { useVisiblePolling } from '../hooks/useVisiblePolling'
 
 function formatNotificationDate(value) {
   const date = new Date(value)
@@ -34,43 +36,63 @@ export function SellerHome() {
   const nextCursorRef = useRef(null)
   const [notificationsStatus, setNotificationsStatus] = useState('loading')
   const [notificationsError, setNotificationsError] = useState('')
+  const propertiesRequest = useRef(false)
+  const notificationsRequest = useRef(false)
 
-  const loadPublishedProperties = useCallback(async () => {
-    setPropertiesStatus('loading')
-    setPropertiesError('')
+  const loadPublishedProperties = useCallback(async (quiet = false) => {
+    if (propertiesRequest.current) return
+    propertiesRequest.current = true
+    if (!quiet) {
+      setPropertiesStatus('loading')
+      setPropertiesError('')
+    }
     try {
       const result = await getActiveProperties()
       if (!result.ok) {
         setPropertiesError(result.data?.error || 'No se pudieron cargar tus inmuebles.')
-        setPropertiesStatus('error')
+        if (!quiet) setPropertiesStatus('error')
         return
       }
       setPublishedProperties(result.data.properties || [])
+      setPropertiesError('')
       setPropertiesStatus('ready')
     } catch {
       setPropertiesError('No hay conexión con el servidor. Inténtalo de nuevo.')
-      setPropertiesStatus('error')
+      if (!quiet) setPropertiesStatus('error')
+    } finally {
+      propertiesRequest.current = false
     }
   }, [])
 
-  const loadNotifications = useCallback(async (reset = true) => {
-    setNotificationsStatus('loading')
-    setNotificationsError('')
+  const loadNotifications = useCallback(async (reset = true, quiet = false) => {
+    if (notificationsRequest.current) return
+    notificationsRequest.current = true
+    if (!quiet) {
+      setNotificationsStatus('loading')
+      setNotificationsError('')
+    }
     try {
       const result = await getNotifications(reset ? {} : { cursor: nextCursorRef.current })
       if (!result.ok) {
         setNotificationsError(result.data?.error || 'No se pudieron cargar los avisos.')
-        setNotificationsStatus('error')
+        if (!quiet) setNotificationsStatus('error')
         return
       }
       const items = result.data.items || []
-      setNotifications((current) => reset ? items : [...current, ...items])
+      setNotifications((current) => {
+        if (!reset) return [...current, ...items]
+        const currentIds = new Set(items.map((notification) => notification.id))
+        return [...items, ...current.filter((notification) => !currentIds.has(notification.id))]
+      })
       setNextCursor(result.data.next_cursor)
       nextCursorRef.current = result.data.next_cursor
+      setNotificationsError('')
       setNotificationsStatus('ready')
     } catch {
       setNotificationsError('No hay conexión con el servidor. Inténtalo de nuevo.')
-      setNotificationsStatus('error')
+      if (!quiet) setNotificationsStatus('error')
+    } finally {
+      notificationsRequest.current = false
     }
   }, [])
 
@@ -81,6 +103,11 @@ export function SellerHome() {
     }, 0)
     return () => window.clearTimeout(task)
   }, [loadNotifications, loadPublishedProperties])
+
+  useVisiblePolling(() => {
+    loadPublishedProperties(true)
+    loadNotifications(true, true)
+  })
 
   return (
     <main className="seller-dashboard">
@@ -94,19 +121,16 @@ export function SellerHome() {
           </nav>
           <div className="seller-dashboard__section-header">
             <h1 id="published-properties-title">Mis inmuebles publicados</h1>
-            <button
-              type="button"
-              className="btn btn--ghost"
+            <RefreshButton
               onClick={loadPublishedProperties}
               disabled={propertiesStatus === 'loading'}
-            >
-              Actualizar
-            </button>
+              label="Actualizar inmuebles"
+            />
           </div>
           {propertiesStatus === 'loading' && (
             <p className="seller-dashboard__message">Cargando inmuebles…</p>
           )}
-          {propertiesStatus === 'error' && (
+          {propertiesError && (
             <div className="seller-dashboard__message seller-dashboard__message--error" role="alert">
               <p>{propertiesError}</p>
               <button type="button" className="btn btn--ghost" onClick={loadPublishedProperties}>
@@ -136,19 +160,16 @@ export function SellerHome() {
         <section className="seller-dashboard__notifications" aria-labelledby="notifications-title">
           <div className="seller-dashboard__section-header">
             <h2 id="notifications-title">Avisos</h2>
-            <button
-              type="button"
-              className="btn btn--ghost"
+            <RefreshButton
               onClick={() => loadNotifications()}
               disabled={notificationsStatus === 'loading'}
-            >
-              Actualizar
-            </button>
+              label="Actualizar avisos"
+            />
           </div>
           {notificationsStatus === 'loading' && (
             <p className="seller-dashboard__message">Cargando avisos…</p>
           )}
-          {notificationsStatus === 'error' && (
+          {notificationsError && (
             <div className="seller-dashboard__message seller-dashboard__message--error" role="alert">
               <p>{notificationsError}</p>
               <button type="button" className="btn btn--ghost" onClick={() => loadNotifications()}>

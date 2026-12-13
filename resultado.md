@@ -914,3 +914,79 @@ Archivos modificados por US11.8: `frontend/src/App.jsx`,
 `frontend/component/flows.spec.mjs`, `frontend/README.md`,
 `backend/README.md`, `Agents mds/frontend_context.md`,
 `Agents mds/us11_backend.md` y `resultado.md`.
+
+# US12.5 — Verificación de la API y privacidad del perfil (12 diciembre 2026)
+
+No se necesitó modificar comportamiento de producción: los seis tests
+`accounts.test_presentation.PresentationTests` ya ejercitaban los endpoints
+US12.5. Se reforzaron las comprobaciones de estado final ante bio inválida,
+imagen de exactamente 5 MiB, fallos de subida/Firestore y confirmación de commit
+perdida. Se documentaron contratos y límites en
+[US12 backend](Agents%20mds/us12_backend.md), [README backend](backend/README.md),
+[backend_context](Agents%20mds/backend_context.md) y
+[project_context](Agents%20mds/project_context.md).
+
+| CA | Prueba | Resultado |
+|---|---|---|
+| CA-01 — Presentación propia | `test_own_profile_legacy_validation_and_new_session` para BUYER y SELLER | **Pasa con Auth/Firestore Emulator:** GET/PATCH, bio vacía y máxima, persistencia tras nuevo login. |
+| CA-02 — Fotografía propia | `test_authentication_scope_and_live_revocation`, `test_photo_formats_validation_replacement_and_repeated_delete` | **Pasa con emuladores + mock Azure:** ambos roles suben/leen, sustitución y eliminación/reintento. |
+| CA-03 — Consulta de otra persona | `test_authentication_scope_and_live_revocation` | **Pasa con Auth/Firestore Emulator + mock Azure:** vivienda activa, candidatura pendiente, match confirmado y chat autorizan; la relación rechazada ya no autoriza. |
+| CA-04 — Privacidad y permisos | `test_authentication_scope_and_live_revocation`, `test_own_profile_legacy_validation_and_new_session` | **Pasa con Auth/Firestore Emulator:** terceros reciben 404; token ausente/inválido 401; respuesta pública limitada a los cinco campos permitidos, sin email ni credenciales. Escrituras ligadas al UID autenticado. |
+| CA-05 — Campos opcionales | `test_own_profile_legacy_validation_and_new_session` | **Pasa con Firestore Emulator:** perfil legado sin bio/foto ofrece `""`/`null` y `/api/auth/me` conserva su contrato. |
+| CA-06 — Validaciones | `test_own_profile_legacy_validation_and_new_session`, `test_photo_formats_validation_replacement_and_repeated_delete` | **Pasa con emuladores + mock Azure:** tipos/rangos de bio; JPEG/PNG/WebP reales, contenido falso/truncado, MIME, formato multipart y cantidad; acepta exactamente 5 MiB y rechaza el exceso. |
+| CA-07 — Persistencia y errores | `test_us6_email_validation_and_conflict_with_bio`, `test_upload_and_persistence_failures_and_ambiguous_commit`, `test_concurrent_replacements_and_deferred_cleanup` | **Pasa con Auth/Firestore Emulator y fallos inyectados:** no cambia la bio previa con payload inválido; verifica sustitución concurrente sincronizada, referencia/blob final y reintento de limpieza. Commit cuya confirmación se pierde conserva la foto referenciada. |
+
+Verificación ejecutada desde `backend/`:
+
+```powershell
+npx.cmd --yes --package firebase-tools@15.34.1 firebase emulators:exec --project demo-swipehome-us4 --only auth,firestore --config tests/firebase.json ".venv\Scripts\python.exe -B manage.py test accounts properties --verbosity 2"
+```
+
+Resultado: **305/305 tests correctos, cero omisiones**, `manage.py check` sin
+incidencias. Auth/Firestore se ejecutaron en emuladores locales; Azure Blob se
+sustituyó por `MemoryBlobs`. No se usaron servicios ni credenciales reales, no
+se modificó la interfaz ni las dependencias, y no se ejecutaron pruebas frontend
+porque la US cubre la API backend. No se verificaron la política privada del
+contenedor Azure real ni servicios de producción. La confirmación perdida es un
+fallo simulado después de un commit emulado; prueba conservación del archivo,
+no rollback distribuido.
+
+Archivos modificados: `backend/accounts/test_presentation.py`,
+`backend/README.md`, `Agents mds/us12_backend.md`,
+`Agents mds/backend_context.md`, `Agents mds/project_context.md` y
+`resultado.md`.
+
+# US12.6 — recorrido de presentación desde la interfaz (12 diciembre 2026)
+
+Se corrigió la edición de perfil para que cancelar revierta el borrador, un
+texto de más de 1000 caracteres muestre un error sin enviar, y un GET fallido
+permita reintentar. Se añadieron recorridos Chromium para ambos roles, fotos,
+perfiles relacionados y estados de error/vacío. El test de navegador persiste
+la respuesta en un adaptador local para comprobar la recarga; no escribe en
+Firestore. No se modificaron los endpoints ni se repitió la suite backend de
+US12.5.
+
+| CA | Prueba/comprobación | Resultado |
+|---|---|---|
+| CA-01 — Gestión de presentación propia | Tests Buyer y Seller en `component/flows.spec.mjs`: GET, PATCH, bio vacía, máximo exacto, exceso, cancelar, error con texto pendiente y retry. Guardado por teclado. | **Pasa con mocks.** |
+| CA-02 — Fotografía propia | Tests Buyer y Seller: selección/preview, añadir y conservar fixture al recargar; test Seller además cubre archivo falso, MIME inválido, 5 MiB y exceso, cancelar, sustitución y eliminación en viewport móvil. | **Pasa con mocks.** La UI usa bytes locales; el backend de US12.5 acepta y persiste imágenes con Azure simulado. |
+| CA-03 — Consulta relacionada | `US13.5 abrir una vivienda...` y pruebas US12.6 de matches BUYER, candidaturas SELLER, propuestas y conversación; modal comprueba nombre, rol, bio y carga Blob de foto privada. | **Pasa con mocks.** Las relaciones y permisos de API están cubiertos por US12.5 con Auth/Firestore Emulator y mock Blob. |
+| CA-04 — Privacidad y permisos | Rutas privadas de App, modal accesible desde relación válida y logout que desmonta la página; pruebas backend `test_authentication_scope_and_live_revocation` y `test_own_profile_legacy_validation_and_new_session`. | **Pasa con emuladores/mocks:** backend verifica propietario, relación y campos omitidos; la UI no inyecta un UID ajeno manualmente. |
+| CA-05 — Campos opcionales | Test de perfil propio vacío y diálogo de match sin bio ni foto; `test_own_profile_legacy_validation_and_new_session` para cuenta anterior sin campos. | **Pasa con mocks/emulador.** |
+| CA-06 — Validaciones | Bio de 1000/1001 caracteres; firma/MIME falsos y archivo de 5 MiB/5 MiB+1 en Chromium; validación HTTP de imagen real/falsa en test backend US12.5. | **Pasa con mocks/emulador.** |
+| CA-07 — Persistencia y errores | GET/PATCH 503 y retry, el texto queda en el campo, recarga completa con fixture guardada y logout sin presentación en el DOM; `test_upload_and_persistence_failures_and_ambiguous_commit` y `test_concurrent_replacements_and_deferred_cleanup`. | **Pasa con mocks/emulador.** La persistencia del navegador es simulada; el logout verifica desmontaje/DOM, no inspección del heap. |
+
+Verificación final: Chromium `node --test component/flows.spec.mjs` **40/40**;
+`npm test` **46/46**; `npm run lint` limpio; `npm run build` correcto. El build
+avisa que el bundle minificado supera 500 kB. Viewports 390×844 y 1280×900 son
+emulados en Chrome de escritorio, no hardware móvil. Auth/API de la capa UI son
+fixtures locales; no se usaron Firebase/Azure de producción ni credenciales
+reales. La evidencia backend de US12.5 (305/305, Auth/Firestore Emulator y Blob
+mock) se reutiliza sin repetirla. Detalle y comandos:
+[frontend README](frontend/README.md), [frontend_context.md](Agents%20mds/frontend_context.md),
+[US12 backend](Agents%20mds/us12_backend.md).
+
+Suposiciones: límite de bio vigente de 1000 caracteres y unidad fotográfica
+binaria de 5 MiB; «puntos definidos» significa explorador, matches,
+candidaturas, propuestas y conversación. No se ejecutó `npm audit` ni se
+modificaron dependencias. No hubo commits.

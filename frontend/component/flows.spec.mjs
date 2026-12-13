@@ -11,6 +11,7 @@ const mocks = new Map([
   ['../api/conversations', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/properties', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/notifications', fileURLToPath(new URL('./notifications.mock.mjs', import.meta.url))],
+  ['../api/presentation', fileURLToPath(new URL('./api.mock.mjs', import.meta.url))],
   ['../api/auth', fileURLToPath(new URL('./auth.api.mock.mjs', import.meta.url))],
   ['../hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
   ['./hooks/useAuth', fileURLToPath(new URL('./auth.mock.mjs', import.meta.url))],
@@ -96,6 +97,17 @@ const release = (tab, key) => tab.evaluate((name) => window.qa.release(name), ke
 const disabled = (tab, selector) => tab.evaluate((query) => document.querySelector(query).disabled, selector)
 const hasButton = (tab, title) => tab.evaluate((label) =>
   [...document.querySelectorAll('button')].some((button) => button.innerText.trim() === label), title)
+const selectPhoto = (tab, { mime = 'image/png', name = 'profile.png', size, header = [] }) =>
+  tab.evaluate((fileName, contentType, fileSize, signature) => {
+    const bytes = new Uint8Array(fileSize ?? signature.length)
+    bytes.set(signature)
+    const file = new File([bytes], fileName, { type: contentType })
+    const transfer = new DataTransfer()
+    transfer.items.add(file)
+    const input = document.querySelector('#profile-photo')
+    input.files = transfer.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }, name, mime, size ?? header.length, header)
 
 component('US 10.8 recorrido vendedor-comprador persiste, filtra y comunica estados', 'Journey', {
   path: '/vendedor/inmuebles',
@@ -226,8 +238,8 @@ component('US 10.8 recorrido vendedor-comprador persiste, filtra y comunica esta
   assert.equal(await tab.evaluate(() => document.querySelector('.seller-properties__card img').getAttribute('src')),
     'data:image/png;base64,iVBORw0KGgo=')
   await tab.keyboardClick('Pausar')
-  await tab.text('Inmueble pausado.')
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Pausado')), true)
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble pausado.')), false)
   assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [['home', 'pausar', 2]])
 
   await tab.evaluate(() => window.qa.mount('Journey', {
@@ -240,7 +252,8 @@ component('US 10.8 recorrido vendedor-comprador persiste, filtra y comunica esta
   }))
   await tab.text('Estado: Pausado')
   await tab.click('Reactivar')
-  await tab.text('Inmueble reactivado.')
+  await tab.text('Estado: Activo')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble reactivado.')), false)
 
   await tab.evaluate(() => window.qa.mount('Journey', {
     path: '/comprador/inicio', role: 'BUYER', uid: 'buyer-new', replies: window.qa.replies,
@@ -280,8 +293,8 @@ component('US 10.8 recorrido vendedor-comprador persiste, filtra y comunica esta
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Activo')), true)
   await tab.evaluate(() => { window.qa.confirmResult = true })
   await tab.click('Retirar')
-  await tab.text('Inmueble retirado; su historial se conserva.')
   await tab.text('Estado: Cerrado')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble retirado; su historial se conserva.')), false)
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Retirado por el propietario')), true)
 
   await tab.evaluate(() => window.qa.mount('Journey', {
@@ -461,7 +474,7 @@ component('US 10.3 operación en curso, error y actualización', 'SellerProperti
   await tab.text('El anuncio ha cambiado')
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Inmueble pausado.')), false)
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Estado: Activo')), true)
-  await tab.click('Actualizar lista')
+  await tab.click('Actualizar lista de inmuebles')
   await tab.text('Estado: Pausado')
   assert.deepEqual(await calls(tab, 'changePropertyAvailability'), [['home', 'pausar', 2]])
 })
@@ -632,13 +645,19 @@ component('US 5.9 candidaturas paginadas y conflicto con actualización fallida'
   },
 }, async (tab) => {
   await tab.text('Cargando pendientes…')
+  assert.equal(await tab.evaluate(() => document.body.innerText.includes('Cargando propuestas…')), false)
+  assert.equal(await tab.evaluate(() => document.querySelector('#seller-panel-pending h2')), null)
   await release(tab, 'load')
   await tab.text('Ana')
+  assert.equal(await tab.evaluate(() => document.querySelector('#seller-tab-confirmed').textContent.trim()), 'Confirmados')
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('#seller-panel-pending .seller-matches__actions .icon-heart').length), 1)
+  assert.equal(await tab.evaluate(() => [...document.querySelectorAll('#seller-panel-pending .seller-matches__actions button')]
+    .some((button) => button.textContent.includes('✕'))), true)
   assert.equal(await tab.evaluate(() => (
     [...document.querySelectorAll('nav.dashboard-header__navigation a')]
       .some((link) => link.textContent.trim() === 'Candidatos y matches')
   )), false)
-  assert.equal(await tab.evaluate(() => document.querySelector('#seller-panel-pending').innerText.includes('Pendientes')), true)
+  assert.equal(await tab.evaluate(() => document.querySelector('#seller-tab-pending').textContent.trim()), 'Pendientes')
   assert.equal(await tab.evaluate(() => document.querySelector('#seller-panel-pending').innerText.includes('Piso de prueba')), false)
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Sin propuesta de selección.')), false)
   await tab.click('Cargar más')
@@ -737,6 +756,274 @@ component('US 8.6 integración de filtros con el explorador durante guardado y r
   assert.equal(await disabled(tab, 'button[aria-label="Me interesa"]'), false)
 })
 
+component('US 13.5 abrir una vivienda muestra su ficha y el perfil del vendedor', 'App', {
+  path: '/comprador/inicio',
+  role: 'BUYER',
+  replies: {
+    exploreProperties: [success(page([{ ...home, seller_id: 'seller-uid' }]))],
+    getExplorerListingDetail: [success({ ...home, seller_id: 'seller-uid' })],
+    getPresentation: [
+      success({ id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: '<img src=x onerror=alert(1)>', photo_url: null }),
+      success({ id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: '<img src=x onerror=alert(1)>', photo_url: null }),
+    ],
+  },
+}, async (tab) => {
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.buyer-swipe-card'))),
+    'vivienda cargada en el explorador')
+  await tab.evaluate(() => document.querySelector('.buyer-swipe-card').click())
+  await tab.text('Calle Mayor 1')
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.explorer-listing'))),
+    'ficha de la vivienda abierta')
+  assert.deepEqual((await calls(tab, 'getExplorerListingDetail')).map(([id]) => id), ['home'])
+  assert.equal(await tab.evaluate(() => document.querySelector('.presentation-profile-identity .profile-portrait[aria-hidden="true"]') !== null), true)
+  await tab.click('Ver presentación de Vendedor')
+  await tab.text('<img src=x onerror=alert(1)>')
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('.presentation-profile img').length), 0)
+  await tab.key('Escape', 27)
+  assert.equal(await tab.evaluate(() => document.querySelector('[role="dialog"]') === null), true)
+})
+
+component('US 12.6 Comprador recupera su perfil, guarda, cancela y limpia la presentación al salir', 'App', {
+  path: '/mi-perfil',
+  role: 'BUYER',
+  user: { uid: 'buyer-us126', name: 'Comprador QA', email: 'buyer@example.com', role: 'BUYER' },
+  viewport: { width: 1280, height: 900 },
+  replies: {
+    getOwnPresentation: [
+      error(503, 'No se pudo cargar la presentación.'),
+      success({ id: 'buyer-us126', bio: 'Presentación inicial', photo_url: null }),
+      success({ id: 'buyer-us126', bio: 'Presentación inicial', photo_url: null }),
+    ],
+    updatePresentationBio: [
+      success({ bio: 'x'.repeat(1000) }),
+      error(503, 'No se pudo guardar la presentación.'),
+      success({ bio: 'Busco una vivienda para compartir.' }),
+    ],
+    uploadPresentationPhoto: [success({ photo_url: '/api/profile/buyer-photo' })],
+    getPresentationPhoto: [success({ __qaBlob: true }), success({ __qaBlob: true })],
+    getSearchPreferences: [success(defaults), success(defaults)],
+    getFilterOptions: [success({ cities: [] }), success({ cities: [] })],
+  },
+}, async (tab) => {
+  await tab.text('No se pudo cargar la presentación.')
+  await tab.click('Reintentar')
+  await waitFor(() => tab.evaluate(() =>
+    document.querySelector('#profile-bio')?.value === 'Presentación inicial',
+  ), 'perfil propio cargado')
+
+  const maxBio = 'x'.repeat(1000)
+  await tab.fill('#profile-bio', maxBio)
+  await tab.click('Guardar presentación')
+  await tab.text('Presentación guardada correctamente.')
+  assert.deepEqual((await calls(tab, 'updatePresentationBio'))[0], [maxBio])
+
+  await tab.fill('#profile-bio', 'x'.repeat(1001))
+  await tab.click('Guardar presentación')
+  await tab.text('La presentación no puede superar 1000 caracteres.')
+  assert.equal((await calls(tab, 'updatePresentationBio')).length, 1)
+
+  await tab.fill('#profile-bio', 'Borrador cancelado')
+  await tab.click('Cancelar cambios de presentación')
+  assert.equal(await tab.evaluate(() => document.querySelector('#profile-bio').value), maxBio)
+
+  const savedBio = 'Busco una vivienda para compartir.'
+  await tab.fill('#profile-bio', savedBio)
+  await tab.keyboardClick('Guardar presentación')
+  await tab.text('No se pudo guardar la presentación.')
+  assert.equal(await tab.evaluate(() => document.querySelector('#profile-bio').value), savedBio)
+  await tab.keyboardClick('Guardar presentación')
+  await tab.text('Presentación guardada correctamente.')
+  assert.deepEqual(await calls(tab, 'updatePresentationBio'), [[maxBio], [savedBio], [savedBio]])
+
+  await selectPhoto(tab, { size: 12, header: [137, 80, 78, 71, 13, 10, 26, 10] })
+  await tab.click('Guardar fotografía')
+  await tab.text('Fotografía guardada correctamente.')
+  assert.equal((await calls(tab, 'uploadPresentationPhoto')).length, 1)
+
+  const previousTimeOrigin = await tab.evaluate(() => performance.timeOrigin)
+  await tab.send('Page.reload')
+  await waitFor(() => tab.evaluate((old) =>
+    performance.timeOrigin !== old && document.querySelector('#profile-bio')?.value === 'Busco una vivienda para compartir.',
+  previousTimeOrigin), 'presentación guardada después de recargar')
+  assert.equal((await calls(tab, 'getOwnPresentation')).length, 1)
+  await waitFor(() => tab.evaluate(() =>
+    document.querySelector('.presentation-editor__photo-preview img')?.src.startsWith('blob:'),
+  ), 'fotografía propia después de recargar')
+
+  await tab.click('Cerrar sesión')
+  await tab.text('Encuentra tu')
+  assert.equal(await tab.evaluate(() => document.querySelector('.profile-page') === null), true)
+  assert.equal(await tab.evaluate((privateBio) => document.body.innerText.includes(privateBio), savedBio), false)
+  assert.equal(await tab.evaluate(() => window.qa.auth.user === null), true)
+})
+
+component('US 12.6 Vendedor valida, previsualiza, cancela, sustituye y elimina su fotografía en móvil', 'App', {
+  path: '/mi-perfil',
+  role: 'SELLER',
+  user: { uid: 'seller-us126', name: 'Vendedora QA', email: 'seller@example.com', role: 'SELLER' },
+  viewport: { width: 390, height: 844, mobile: true },
+  replies: {
+    getOwnPresentation: [success({ id: 'seller-us126', bio: '', photo_url: null })],
+    updatePresentationBio: [success({ bio: 'Perfil de vendedora' })],
+    uploadPresentationPhoto: [success({ photo_url: '/api/perfil/foto' }), success({ photo_url: '/api/perfil/foto' })],
+    getPresentationPhoto: [success({ __qaBlob: true }), success({ __qaBlob: true })],
+    deletePresentationPhoto: [success({})],
+  },
+}, async (tab) => {
+  await tab.text('No has añadido una fotografía.')
+  await tab.fill('#profile-bio', 'Perfil de vendedora')
+  await tab.click('Guardar presentación')
+  await tab.text('Presentación guardada correctamente.')
+
+  await selectPhoto(tab, { mime: 'text/plain', name: 'texto.txt', header: [1, 2, 3] })
+  await tab.text('Selecciona una imagen JPEG, PNG o WebP válida.')
+  assert.equal(await hasButton(tab, 'Guardar fotografía'), false)
+
+  await selectPhoto(tab, { mime: 'image/png', name: 'falsa.png', header: [1, 2, 3, 4] })
+  await tab.text('Selecciona una imagen JPEG, PNG o WebP válida.')
+  assert.equal(await hasButton(tab, 'Guardar fotografía'), false)
+
+  await selectPhoto(tab, { size: 5 * 1024 * 1024 + 1, header: [137, 80, 78, 71, 13, 10, 26, 10] })
+  await tab.text('La fotografía no puede superar 5 MiB.')
+  await selectPhoto(tab, { size: 5 * 1024 * 1024, header: [137, 80, 78, 71, 13, 10, 26, 10] })
+  await tab.text('Guardar fotografía')
+  assert.equal(await tab.evaluate(() => document.querySelector('.presentation-editor__photo-preview img')?.src.startsWith('blob:')), true)
+  await tab.click('Cancelar selección')
+  assert.equal(await tab.evaluate(() => document.querySelector('.presentation-editor__photo-preview img') === null), true)
+  assert.equal((await calls(tab, 'uploadPresentationPhoto')).length, 0)
+
+  await selectPhoto(tab, { size: 12, header: [137, 80, 78, 71, 13, 10, 26, 10] })
+  await tab.click('Guardar fotografía')
+  await tab.text('Fotografía guardada correctamente.')
+  await waitFor(() => tab.evaluate(() =>
+    document.querySelector('.presentation-editor__photo-preview img')?.src.startsWith('blob:'),
+  ), 'fotografía añadida y mostrada')
+  const previousPhotoSrc = await tab.evaluate(() =>
+    document.querySelector('.presentation-editor__photo-preview img').src,
+  )
+
+  await selectPhoto(tab, { size: 13, header: [137, 80, 78, 71, 13, 10, 26, 10] })
+  await tab.click('Guardar fotografía')
+  await tab.text('Fotografía guardada correctamente.')
+  await waitFor(() => tab.evaluate((previous) => {
+    const image = document.querySelector('.presentation-editor__photo-preview img')
+    return image?.src.startsWith('blob:') && image.src !== previous
+  }, previousPhotoSrc), 'fotografía sustituida y mostrada')
+  await tab.click('Eliminar fotografía')
+  await tab.text('Fotografía eliminada correctamente.')
+  await tab.text('No has añadido una fotografía.')
+  assert.equal((await calls(tab, 'uploadPresentationPhoto')).length, 2)
+  assert.equal((await calls(tab, 'deletePresentationPhoto')).length, 1)
+  await assertNoOverflow(tab, 390)
+})
+
+component('US 12.6 comprador consulta presentación vacía desde sus matches', 'App', {
+  path: '/comprador/matches',
+  role: 'BUYER',
+  replies: {
+    getConfirmedMatches: [success(page([{
+      ...candidate('match-us126', 'Comprador QA'),
+      seller: { id: 'seller-uid', name: 'Vendedora QA' },
+    }]))],
+    getPresentation: [
+      error(503, 'No se pudo cargar la presentación.'),
+      success({
+        id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: '', photo_url: '/api/profile/photo',
+      }),
+    ],
+    getPresentationPhoto: [success({ __qaBlob: true })],
+  },
+}, async (tab) => {
+  await tab.click('Ver presentación de Vendedora QA')
+  await tab.text('No se pudo cargar la presentación.')
+  await tab.click('Reintentar', 'body')
+  await tab.text('Este usuario todavía no ha añadido una presentación.')
+  await tab.text('Vendedora QA')
+  await tab.text('Vendedor')
+  assert.equal(await tab.evaluate(() => document.querySelector('[role="dialog"]')?.getAttribute('aria-modal')), 'true')
+  await waitFor(() => tab.evaluate(() =>
+    document.querySelector('.presentation-profile img')?.src.startsWith('blob:'),
+  ), 'fotografía privada del perfil relacionado')
+  assert.equal((await calls(tab, 'getPresentation')).length, 2)
+  assert.deepEqual((await calls(tab, 'getPresentation'))[0][0], 'seller-uid')
+})
+
+component('US 12.6 Vendedor consulta a una candidatura desde sus matches', 'App', {
+  path: '/vendedor/matches',
+  role: 'SELLER',
+  replies: {
+    getActiveProperties: [success({ properties: [home] })],
+    getProposals: [success(page([]))],
+    getPendingCandidates: [success(page([{
+      ...candidate('buyer-us126', 'Comprador QA'),
+      status: 'PENDING',
+    }]))],
+    getConfirmedMatches: [success(page([])), success(page([]))],
+    getPresentation: [success({
+      id: 'buyer-us126', name: 'Comprador QA', role: 'BUYER', bio: 'Busca habitación.', photo_url: null,
+    })],
+  },
+}, async (tab) => {
+  await tab.click('Ver presentación de Comprador QA')
+  await tab.text('Busca habitación.')
+  await tab.text('Comprador')
+  assert.equal((await calls(tab, 'getPresentation'))[0][0], 'buyer-us126')
+})
+
+component('US 12.6 Comprador consulta la presentación de una propuesta', 'App', {
+  path: '/comprador/propuestas',
+  role: 'BUYER',
+  replies: {
+    getProposals: [success(page([proposal('PENDING')]))],
+    getProposal: [success({
+      ...proposal('PENDING'),
+      listing: home,
+      seller: { id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER' },
+    })],
+    getPresentation: [success({
+      id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: 'Interesada en el contacto.', photo_url: null,
+    })],
+  },
+}, async (tab) => {
+  await tab.click('Ver presentación de Vendedora QA')
+  await tab.text('Interesada en el contacto.')
+  assert.equal((await calls(tab, 'getPresentation'))[0][0], 'seller-uid')
+})
+
+component('US 12.6 conversación permite consultar la presentación del interlocutor', 'App', {
+  path: '/conversaciones/chat-us126',
+  role: 'BUYER',
+  replies: {
+    getConversation: [success(conversation('chat-us126'))],
+    getConversationMessages: [success(page([])), success(page([]))],
+    getPresentation: [success({
+      id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: 'Disponible para conversar.', photo_url: null,
+    })],
+  },
+}, async (tab) => {
+  await tab.click('Ver presentación de Vendedora QA')
+  await tab.text('Disponible para conversar.')
+  await tab.text('Vendedor')
+  assert.equal((await calls(tab, 'getPresentation'))[0][0], 'seller-uid')
+})
+
+component('US 13.6 las notificaciones nuevas aparecen sin recargar la página', 'App', {
+  path: '/notificaciones',
+  role: 'BUYER',
+  replies: {
+    getNotifications: [
+      success(page([])),
+      success(page([{
+        id: 'new-notification', type: 'MESSAGE', message: 'Tienes un mensaje nuevo.', created_at: stamp,
+      }])),
+    ],
+  },
+}, async (tab) => {
+  await tab.text('Todavía no tienes notificaciones.')
+  await tab.text('Tienes un mensaje nuevo.')
+  assert.equal((await calls(tab, 'getNotifications')).length, 2)
+})
+
 component('US 9.7 conflicto de exclusividad bloquea todos los matches de la vivienda', 'SellerMatchesPage', {
   role: 'SELLER',
   replies: {
@@ -747,10 +1034,11 @@ component('US 9.7 conflicto de exclusividad bloquea todos los matches de la vivi
     createProposal: [{ ...error(409, 'Ya existe una propuesta pendiente.'), hold: 'send' }],
   },
 }, async (tab) => {
-  await tab.click('Matches confirmados')
+  assert.equal(await tab.evaluate(() => document.querySelector('#seller-panel-confirmed h2')), null)
+  await tab.click('Confirmados')
   await tab.click('Proponer selección: Ana, Piso de prueba')
   await tab.text('Enviando propuesta…')
-  assert.equal(await disabled(tab, '#seller-panel-confirmed li:nth-child(2) button'), true)
+  assert.equal(await disabled(tab, '#seller-panel-confirmed li:nth-child(2) button[aria-label^="Proponer selección"]'), true)
   const [[listingId, buyerId, key]] = await calls(tab, 'createProposal')
   assert.equal(listingId, 'home')
   assert.equal(buyerId, 'first')

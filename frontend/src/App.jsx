@@ -3,6 +3,7 @@ import { useAuth } from './hooks/useAuth'
 import { BuyerHome } from './pages/BuyerHome'
 import { BuyerMatchesPage } from './pages/BuyerMatchesPage'
 import { BuyerProposalsPage } from './pages/BuyerProposalsPage'
+import { ExplorerListingPage } from './pages/ExplorerListingPage'
 import { ConversationPage } from './pages/ConversationPage'
 import { ConversationsPage } from './pages/ConversationsPage'
 import { LandingPage } from './pages/LandingPage'
@@ -111,6 +112,15 @@ export default function App() {
         element={
           <PrivateRoute requiredRole="BUYER">
             <BuyerHome />
+          </PrivateRoute>
+        }
+      />
+
+      <Route
+        path="/inmuebles/:propertyId"
+        element={
+          <PrivateRoute requiredRole="BUYER">
+            <ExplorerListingPage />
           </PrivateRoute>
         }
       />

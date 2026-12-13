@@ -3,9 +3,13 @@ import { Link } from 'react-router-dom'
 import { createProposal, decideCandidate, getActiveProperties, getConfirmedMatches, getPendingCandidates, getProposals, resolveProposal } from '../api/properties'
 import { clearProposalRequestId, createProposalRequestId, getProposalRequestId, proposalRequestKey } from '../api/proposalRequests'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { IconHeart } from '../components/IconHeart'
 import { OpenConversationButton } from '../components/OpenConversationButton'
+import { PresentationProfileIdentity } from '../components/PresentationProfileIdentity'
 import { PropertyDetails, PropertyGallery, PropertyPrice } from '../components/PropertyDetails'
+import { RefreshButton } from '../components/RefreshButton'
 import { useAuth } from '../hooks/useAuth'
+import { useVisiblePolling } from '../hooks/useVisiblePolling'
 
 const dateFormat = new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeStyle: 'short' })
 const initialPage = { items: [], cursor: null, loading: true, error: '' }
@@ -27,16 +31,15 @@ async function loadAllPages(fetchPage, signal, propertyId) {
   return items
 }
 
-function MatchSection({ pending = false, propertyId, saving, onDecision, expireSession, selection, onPropose }) {
+function MatchSection({ pending = false, active, propertyId, saving, onDecision, expireSession, selection, onPropose }) {
   const [page, setPage] = useState(initialPage)
   const [decisionError, setDecisionError] = useState(null)
   const request = useRef(null)
-  const title = pending ? 'Pendientes' : 'Matches confirmados'
-  const sectionId = pending ? 'seller-pending' : 'seller-confirmed'
+  const title = pending ? 'Pendientes' : 'Confirmados'
   const expectedStatus = pending ? 'PENDING' : 'CONFIRMED'
   const fetchPage = pending ? getPendingCandidates : getConfirmedMatches
 
-  const load = useCallback((cursor = null) => {
+  const load = useCallback((cursor = null, quiet = false) => {
     if (request.current) return
     const controller = new AbortController()
     request.current = controller
@@ -49,12 +52,21 @@ function MatchSection({ pending = false, propertyId, saving, onDecision, expireS
         }
         if (!ok || !Array.isArray(data?.items)) throw new Error(data?.error || 'No se pudo cargar la lista.')
         const items = data.items.filter((item) => item.status === expectedStatus)
-        setPage((previous) => ({
-          items: cursor ? [...previous.items, ...items] : items,
-          cursor: data.next_cursor ?? null,
-          loading: false,
-          error: '',
-        }))
+        setPage((previous) => {
+          let updatedItems = items
+          if (cursor) {
+            updatedItems = [...previous.items, ...items]
+          } else if (quiet) {
+            const refreshedIds = new Set(items.map((item) => item.id))
+            updatedItems = [...items, ...previous.items.filter((item) => !refreshedIds.has(item.id))]
+          }
+          return {
+            items: updatedItems,
+            cursor: quiet ? previous.cursor : data.next_cursor ?? null,
+            loading: false,
+            error: '',
+          }
+        })
       })
       .catch((error) => {
         if (!controller.signal.aborted) {
@@ -74,6 +86,10 @@ function MatchSection({ pending = false, propertyId, saving, onDecision, expireS
     }
   }, [load])
 
+  useVisiblePolling(() => {
+    if (active && !page.loading) load(null, true)
+  })
+
   function loadMore() {
     setPage((previous) => ({ ...previous, loading: true, error: '' }))
     load(page.cursor)
@@ -91,8 +107,7 @@ function MatchSection({ pending = false, propertyId, saving, onDecision, expireS
   }
 
   return (
-    <section className="seller-matches__section" aria-labelledby={sectionId}>
-      <h2 id={sectionId}>{title}</h2>
+    <section className="seller-matches__section">
       {page.items.length > 0 && (
         <ul className="seller-dashboard__notifications-list" role="list">
           {page.items.map((item) => {
@@ -101,22 +116,28 @@ function MatchSection({ pending = false, propertyId, saving, onDecision, expireS
             return (
               <li className="seller-dashboard__notification seller-matches__item" key={item.id}>
                 <div className="seller-matches__summary">
-                  <h3>{buyer}</h3>
+                  <h3><PresentationProfileIdentity uid={item.buyer?.id} name={buyer} /></h3>
                 </div>
                 {pending && (
                   <div className="seller-matches__actions" role="group" aria-label={`Candidatura de ${buyer} para ${listing}`}>
-                    <button className="btn btn--dark" type="button" disabled={saving || page.loading}
-                      aria-label={`Me interesa: ${buyer}, ${listing}`} onClick={() => submit(item, 'LIKE')}>Me interesa</button>
-                    <button className="btn btn--ghost" type="button" disabled={saving || page.loading}
-                      aria-label={`No me interesa: ${buyer}, ${listing}`} onClick={() => submit(item, 'PASS')}>No me interesa</button>
+                    <button className="swipe-btn swipe-btn--like" type="button" disabled={saving || page.loading}
+                      aria-label={`Me interesa: ${buyer}, ${listing}`} title={`Me interesa: ${buyer}`}
+                      onClick={() => submit(item, 'LIKE')}><IconHeart /></button>
+                    <button className="swipe-btn swipe-btn--pass" type="button" disabled={saving || page.loading}
+                      aria-label={`No me interesa: ${buyer}, ${listing}`} title={`No me interesa: ${buyer}`}
+                      onClick={() => submit(item, 'PASS')}><span aria-hidden="true">✕</span></button>
                   </div>
                 )}
-                {!pending && selection && !selection.loading && !selection.error && selection.canPropose && (
-                  <button className="btn btn--ghost" type="button" disabled={saving}
-                    aria-label={`Proponer selección: ${buyer}, ${listing}`}
-                    onClick={() => onPropose(item)}>Proponer selección</button>
+                {!pending && (
+                  <div className="seller-matches__item-controls">
+                    {selection && !selection.loading && !selection.error && selection.canPropose && (
+                      <button className="btn btn--ghost" type="button" disabled={saving}
+                        aria-label={`Proponer selección: ${buyer}, ${listing}`}
+                        onClick={() => onPropose(item)}>Proponer selección</button>
+                    )}
+                    <OpenConversationButton matchId={item.id} otherName={buyer} />
+                  </div>
                 )}
-                {!pending && <OpenConversationButton matchId={item.id} otherName={buyer} />}
                 {decisionError?.id === item.id && <p className="seller-dashboard__message--error" role="alert">{decisionError.message}</p>}
               </li>
             )
@@ -244,6 +265,10 @@ export function SellerMatchesPage() {
     setSelectionVersion((version) => version + 1)
   }
 
+  function refreshSelectionQuietly() {
+    setSelectionVersion((version) => version + 1)
+  }
+
   async function submitProposal(item) {
     if (decisionLock.current || currentSelection.loading || currentSelection.error || !canPropose) return
     const buyer = item.buyer?.name || 'este comprador'
@@ -325,6 +350,10 @@ export function SellerMatchesPage() {
     refreshSelection()
     setFilterAttempt((attempt) => attempt + 1)
   }
+
+  useVisiblePolling(() => {
+    if (propertyId && !selection.loading && !decisionLock.current) refreshSelectionQuietly()
+  })
 
   function handlePointerDown(event) {
     if (decisionLock.current || pointer.current || !event.isPrimary || event.button !== 0 ||
@@ -458,16 +487,15 @@ export function SellerMatchesPage() {
             <div className="seller-matches__results">
               <div className="seller-dashboard__section-header">
                 <h2>Candidaturas</h2>
-                <button type="button" className="btn btn--ghost" disabled={decisionState.saving} onClick={() => {
+                <RefreshButton label="Actualizar candidaturas" disabled={decisionState.saving} onClick={() => {
                   setDecisionState({ saving: false, message: '' })
                   refreshLists()
-                }}>Actualizar</button>
+                }} />
               </div>
               <p className="seller-matches__feedback" role="status">{decisionState.message}</p>
-              {(currentSelection.loading || currentSelection.error || currentSelection.items.length > 0) && (
+              {(currentSelection.error || currentSelection.items.length > 0) && (
                 <section className="seller-selection" aria-labelledby="selection-title">
                   <h2 id="selection-title">Selección de inquilino</h2>
-                  {currentSelection.loading && <p className="seller-selection__empty" role="status">Cargando propuestas…</p>}
                   {currentSelection.error && (
                     <div className="seller-dashboard__message seller-dashboard__message--error" role="alert">
                       <p>{currentSelection.error}</p>
@@ -505,14 +533,14 @@ export function SellerMatchesPage() {
                   onKeyDown={handleTabKey} onClick={() => setActiveTab('pending')}>Pendientes</button>
                 <button type="button" role="tab" id="seller-tab-confirmed" aria-controls="seller-panel-confirmed"
                   aria-selected={activeTab === 'confirmed'} tabIndex={activeTab === 'confirmed' ? 0 : -1}
-                  onKeyDown={handleTabKey} onClick={() => setActiveTab('confirmed')}>Matches confirmados</button>
+                  onKeyDown={handleTabKey} onClick={() => setActiveTab('confirmed')}>Confirmados</button>
               </div>
               <div className="seller-matches__sections">
                 <div role="tabpanel" id="seller-panel-pending" aria-labelledby="seller-tab-pending" hidden={activeTab !== 'pending'}>
-                  <MatchSection key={`pending:${propertyId}:${pendingVersion}`} pending propertyId={propertyId} saving={decisionState.saving} onDecision={saveDecision} expireSession={expireSession} />
+                  <MatchSection key={`pending:${propertyId}:${pendingVersion}`} pending active={activeTab === 'pending'} propertyId={propertyId} saving={decisionState.saving} onDecision={saveDecision} expireSession={expireSession} />
                 </div>
                 <div role="tabpanel" id="seller-panel-confirmed" aria-labelledby="seller-tab-confirmed" hidden={activeTab !== 'confirmed'}>
-                  <MatchSection key={`confirmed:${propertyId}:${confirmedVersion}`} propertyId={propertyId} expireSession={expireSession}
+                  <MatchSection key={`confirmed:${propertyId}:${confirmedVersion}`} active={activeTab === 'confirmed'} propertyId={propertyId} expireSession={expireSession}
                     saving={decisionState.saving} selection={{ ...currentSelection, canPropose }} onPropose={submitProposal} />
                 </div>
               </div>

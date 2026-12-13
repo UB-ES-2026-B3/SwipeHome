@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { DashboardHeader } from '../components/DashboardHeader'
+import { RefreshButton } from '../components/RefreshButton'
 import { useAuth } from '../hooks/useAuth'
+import { useVisiblePolling } from '../hooks/useVisiblePolling'
 import { getNotifications } from '../api/notifications'
 
 /**
@@ -15,7 +17,7 @@ import { getNotifications } from '../api/notifications'
  * - Reutiliza GET /api/notificaciones (US4)
  * - Usa la sesión existente (Authorization: Bearer token)
  * - Consulta al entrar y al recargar
- * - Botón "Actualizar" vuelve a consultar sin duplicar
+ * - El botón de recarga vuelve a consultar sin duplicar
  * - Evita solicitudes repetidas mientras se actualiza
  * - Cargar más conserva los anteriores
  * - Errores iniciales permiten reintentar
@@ -51,7 +53,7 @@ export function NotificationsPage() {
     })
   }
 
-  const loadNotifications = useCallback(async (nextCursor = null) => {
+  const loadNotifications = useCallback(async (nextCursor = null, quiet = false) => {
     const loadingMoreRequest = Boolean(nextCursor)
     if (isRefreshingRef.current || isLoadingMoreRef.current) return
 
@@ -60,8 +62,10 @@ export function NotificationsPage() {
       setLoadingMore(true)
     } else {
       isRefreshingRef.current = true
-      setLoading(true)
-      setError(null)
+      if (!quiet) {
+        setLoading(true)
+        setError(null)
+      }
     }
 
     try {
@@ -93,9 +97,13 @@ export function NotificationsPage() {
           return [...previous, ...uniqueItems]
         })
       } else {
-        setNotifications(items)
+        setNotifications((previous) => {
+          const currentIds = new Set(items.map((notification) => notification.id))
+          return [...items, ...previous.filter((notification) => !currentIds.has(notification.id))]
+        })
       }
       
+      setError(null)
       setCursor(newCursor || null)
       setHasMore(Boolean(newCursor))
     } catch (err) {
@@ -107,10 +115,12 @@ export function NotificationsPage() {
         setLoadingMore(false)
       } else {
         isRefreshingRef.current = false
-        setLoading(false)
+        if (!quiet) setLoading(false)
       }
     }
   }, [logout, navigate])
+
+  useVisiblePolling(() => loadNotifications(null, true))
 
   useEffect(() => {
     const task = window.setTimeout(() => loadNotifications(), 0)
@@ -139,15 +149,11 @@ export function NotificationsPage() {
         </Link>
         <div className="notifications-page__top">
           <h1 className="notifications-page__title">Notificaciones</h1>
-          <button 
-            type="button" 
-            className="btn"
+          <RefreshButton
             onClick={handleRefresh}
             disabled={loading || loadingMore}
-            aria-label="Actualizar notificaciones"
-          >
-            Actualizar
-          </button>
+            label="Actualizar notificaciones"
+          />
         </div>
 
         {loading && notifications.length === 0 && (

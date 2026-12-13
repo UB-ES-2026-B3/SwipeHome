@@ -7,7 +7,7 @@
 
 # Contexto del proyecto SwipeHome
 
-## Estado vigente — US4, US6 y US7.4 (10 noviembre 2026)
+## Estado vigente — US12.6 (12 diciembre 2026)
 
 El stack vigente es Django con Firebase Auth y Firestore. La implementación
 de US 4.4–4.7 sobre ese stack fue autorizada explícitamente por el usuario.
@@ -18,7 +18,7 @@ al propietario. US5 incorpora aceptación del Vendedor; no hay segundo swipe del
 crea match ni aviso. Un match no reserva el anuncio y varios Compradores
 pueden tener match con la misma vivienda.
 
-| Historia | Estado de backend |
+| Historia | Estado de backend/frontend |
 |---|---|
 | US 4.4 | Exploración BUYER, anuncios completos, decisiones propias excluidas, todas las fotografías ordenadas, cursor sin OFFSET. |
 | US 4.5 | Decisiones LIKE/PASS, creación atómica, reintentos idempotentes, conflictos sin sobrescritura. |
@@ -29,6 +29,8 @@ pueden tener match con la misma vivienda.
 | US 7.4 | Lectura privada de avisos para BUYER y SELLER, pantalla, paginación, errores, estados vacíos y persistencia del aviso de interés. |
 | US 6.8 | Verificación de perfil, cambio de contraseña y logout para BUYER/SELLER; concurrencia, integridad y continuidad probadas con emuladores. |
 | US 6.9 | Recorrido de perfil y logout para ambos roles verificado en navegador con Auth Emulator y API interceptada; cobertura de persistencia backend reutilizada de US6.8. |
+| US 12.5 | API de presentación propia, fotos y consultas privadas verificadas por criterio con Auth/Firestore Emulator y mock aislado de Azure Blob. |
+| US 12.6 | Edición propia y consulta de perfiles relacionados verificadas en Chromium con API/Auth mockeadas; reusa evidencia backend US12.5. |
 
 Verificación US 4.9: 166 pruebas correctas con Auth y Firestore Emulator, sin
 omisiones. Contra los CA oficiales, CA-03 a CA-06 pasan en la API/persistencia;
@@ -57,6 +59,23 @@ viewports emulados. La consulta BUYER está disponible, pero no existe en este
 árbol el productor de aviso de confirmación US5: esa generación no se verificó.
 El backlog original de Sprint 0 se conserva a continuación como historial:
 sus afirmaciones sobre funcionalidades futuras no describen el estado actual.
+
+US12.5 pasó **305/305 tests backend**, sin omisiones, usando el comando completo
+de `backend/README.md`; `manage.py check` también pasó. Se verificaron bio/foto
+propias, validación y límite exacto, relaciones permitidas, privacidad,
+compatibilidad de cuentas antiguas, persistencia, sustituciones simultáneas y
+recuperación de fallos. Firestore/Auth son emuladores locales y Azure Blob es
+mock; no se probó la interfaz ni servicios de producción. Evidencia por CA en
+[US12 backend](us12_backend.md).
+
+US12.6 pasa 40/40 flujos Chromium y 46/46 tests frontend; lint queda limpio y
+build termina con el aviso del bundle JavaScript >500 kB. La UI cubre ambos
+roles, bio/foto, errores/reintentos, cancelación, recarga fixture, logout,
+consultas en explorador/matches/candidaturas/propuestas/chat, teclado y
+viewports emulados. La capa de navegador usa mocks locales; no se atribuye su
+recarga a Firestore. Se reutilizan las 305 pruebas de US12.5 con Auth/Firestore
+Emulator y Azure Blob mock, no repetidas aquí. Ver evidencia por CA en
+[frontend README](../frontend/README.md) y [resultado.md](../resultado.md).
 
 <details>
 <summary>Historial anterior a US4 (conservado como referencia)</summary>

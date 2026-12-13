@@ -28,6 +28,8 @@ def list_notifications(user, params):
             })
         if "listing_id" in row and "match_id" not in row:
             item["listing"] = {"id": row["listing_id"], "title": row.get("listing_title", "")}
+            if row.get("type") == "PROPERTY_MATCH":
+                item["data"] = {"inmueble_id": row["listing_id"]}
         if "conversation_id" in row:
             item["conversation_id"] = row["conversation_id"]
         items.append(item)

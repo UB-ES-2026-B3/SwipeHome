@@ -106,8 +106,8 @@ try {
 
   card = await scopeForText(seller, '.seller-properties__card', 'Piso reformado desde navegador')
   await seller.click('Pausar', card)
-  await seller.text('Inmueble pausado.')
   await seller.text('Estado: Pausado')
+  assert.equal(await seller.evaluate(() => document.body.innerText.includes('Inmueble pausado.')), false)
 
   const eligible = await account('pending', mobile)
   await open(eligible, '/comprador/inicio')
@@ -115,8 +115,8 @@ try {
 
   card = await scopeForText(seller, '.seller-properties__card', 'Piso reformado desde navegador')
   await seller.click('Reactivar', card)
-  await seller.text('Inmueble reactivado.')
   await seller.text('Estado: Activo')
+  assert.equal(await seller.evaluate(() => document.body.innerText.includes('Inmueble reactivado.')), false)
   await eligible.send('Page.reload', { ignoreCache: true })
   await eligible.text('Piso reformado desde navegador')
 
@@ -136,7 +136,7 @@ try {
   await seller.text('Pendientes')
   await seller.click(`Me interesa: Cuenta buyer, Piso reformado desde navegador`)
   await seller.text('Cuenta buyer')
-  await seller.click('Matches confirmados')
+  await seller.click('Confirmados')
   await seller.click('Proponer selección: Cuenta buyer, Piso reformado desde navegador')
   await seller.text('Propuesta enviada.')
   await seller.text('Pendiente')
@@ -161,11 +161,11 @@ try {
   await seller.text('Estado: Activo')
   card = await scopeForText(seller, '.seller-properties__card', 'Piso reformado desde navegador')
   await seller.click('Retirar', card)
-  await seller.text('Inmueble retirado; su historial se conserva.')
   assert.ok(seller.confirmations.some((message) =>
     message.includes('Piso reformado desde navegador') && message.includes('historial'),
   ))
   await seller.text('Estado: Cerrado')
+  assert.equal(await seller.evaluate(() => document.body.innerText.includes('Inmueble retirado; su historial se conserva.')), false)
   await assertNoOverflow(seller, 390)
 
   await open(buyer, '/comprador/matches')
