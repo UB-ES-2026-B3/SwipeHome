@@ -1,0 +1,254 @@
+name: Deploy
+
+# Despliegue continuo a Azure: cada push a main (o una ejecución manual desde
+# Actions → Deploy → Run workflow) publica el backend en Container Apps y el
+# frontend en el sitio estático de la cuenta de almacenamiento.
+# Solo cambia la imagen y los ficheros estáticos: las variables y secretos de
+# la Container App se gestionan en Azure y aquí no se tocan.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# id-token: write permite a azure/login pedir el token OIDC (sin contraseñas).
+permissions:
+  contents: read
+  id-token: write
+
+# Un despliegue cada vez; el siguiente espera en cola en lugar de cancelar
+# uno a medias.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  GHCR_USER: arnaupasccual
+  IMAGE_NAME: ghcr.io/arnaupasccual/swipehome-backend
+  CONTAINER_APP: swipehome-api
+  RESOURCE_GROUP: swipehome-rg
+  BACKEND_URL: https://swipehome-api.wittymoss-9b4c9ba8.germanywestcentral.azurecontainerapps.io
+  STORAGE_ACCOUNT: swipehomeweb
+  WEB_CONTAINER: $web  # contenedor del sitio estático (literal, no es una variable)
+  SITE_URL: https://swipehomeweb.z1.web.core.windows.net
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Solo se comprueba si están vacíos; los valores nunca se imprimen.
+      - name: Comprobar secretos y rama
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          faltan=""
+          for nombre in GHCR_TOKEN AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID; do
+            if [ -z "${!nombre}" ]; then faltan="$faltan $nombre"; fi
+          done
+          if [ -n "$faltan" ]; then
+            echo "::error::Faltan secretos del repositorio (Settings → Secrets and variables → Actions → Secrets):$faltan"
+            exit 1
+          fi
+          # La identidad de Azure solo confía en tokens de main: desde otra rama
+          # se subiría la imagen y luego fallaría el login.
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::El despliegue solo se ejecuta desde main (rama actual: $GITHUB_REF_NAME)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: Fijar el nombre de la imagen
+        run: echo "IMAGE=${IMAGE_NAME}:main-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Iniciar sesión en GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
+      - name: Construir la imagen
+        run: >-
+          docker build --platform linux/amd64
+          --label org.opencontainers.image.source=https://github.com/UB-ES-2026-B3/SwipeHome
+          -t "$IMAGE" backend
+
+      - name: Subir la imagen
+        run: docker push "$IMAGE"
+
+      - name: Iniciar sesión en Azure (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Solo la imagen: variables, secretos, escalado e ingress siguen como
+      # están en Azure.
+      - name: Actualizar la Container App
+        run: |
+          revision=$(az containerapp update -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
+            --image "$IMAGE" --only-show-errors \
+            --query properties.latestRevisionName -o tsv)
+          echo "Revisión esperada: $revision"
+          echo "REVISION=$revision" >> "$GITHUB_ENV"
+
+      # La app escala a cero: el primer arranque puede tardar. Se espera hasta
+      # ~4 min a que la revisión nueva sea la última lista, con la imagen
+      # nueva, y a que /api/health responda {"status": "ok"}.
+      - name: Esperar a la revisión nueva y a /api/health
+        run: |
+          deadline=$((SECONDS + 240))
+          latest="" ready="" image="" codigo=""
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            info=$(az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --only-show-errors \
+              --query "{latest: properties.latestRevisionName, ready: properties.latestReadyRevisionName, image: properties.template.containers[0].image}" \
+              -o json 2>/dev/null) || info='{}'
+            latest=$(jq -r '.latest // ""' <<<"$info")
+            ready=$(jq -r '.ready // ""' <<<"$info")
+            image=$(jq -r '.image // ""' <<<"$info")
+            if [ "$latest" = "$REVISION" ] && [ "$ready" = "$REVISION" ] && [ "$image" = "$IMAGE" ]; then
+              codigo=$(curl -sS -o health.json -w '%{http_code}' --max-time 60 "$BACKEND_URL/api/health" 2>/dev/null) || codigo="sin respuesta"
+              if [ "$codigo" = "200" ] && jq -e '.status == "ok"' health.json >/dev/null 2>&1; then
+                echo "OK: revisión $REVISION lista y /api/health responde {\"status\": \"ok\"}"
+                exit 0
+              fi
+              echo "Revisión lista; /api/health todavía no (HTTP $codigo)"
+            else
+              echo "Esperando: última=${latest:-?} lista=${ready:-?}"
+            fi
+            sleep 10
+          done
+          echo "::error::En 4 min la revisión $REVISION no quedó lista con /api/health correcto (última=${latest:-?}, lista=${ready:-?}, imagen correcta=$([ "$image" = "$IMAGE" ] && echo sí || echo no), HTTP=${codigo:-no comprobado})"
+          az containerapp revision list -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --only-show-errors \
+            --query "[].{nombre: name, salud: properties.healthState, aprovisionamiento: properties.provisioningState}" \
+            -o table || true
+          exit 1
+
+  frontend:
+    name: Frontend
+    needs: backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Comprobar secretos y variables
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+        run: |
+          faltan=""
+          for nombre in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID \
+            VITE_FIREBASE_API_KEY VITE_FIREBASE_AUTH_DOMAIN VITE_FIREBASE_PROJECT_ID \
+            VITE_FIREBASE_APP_ID VITE_API_BASE_URL; do
+            if [ -z "${!nombre}" ]; then faltan="$faltan $nombre"; fi
+          done
+          if [ -n "$faltan" ]; then
+            echo "::error::Faltan secretos o variables del repositorio (Settings → Secrets and variables → Actions):$faltan"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: Instalar Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependencias
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build
+        working-directory: frontend
+        env:
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+        run: npm run build
+
+      # Si VITE_API_BASE_URL no apunta al backend de producción, el host no
+      # aparece en el bundle y se para antes de publicar nada.
+      - name: Comprobar el build
+        working-directory: frontend
+        run: |
+          if [ ! -f dist/staticwebapp.config.json ]; then
+            echo "::error::Falta dist/staticwebapp.config.json en el build"
+            exit 1
+          fi
+          host=${BACKEND_URL#https://}
+          host=${host%%/*}
+          if ! grep -qlF "$host" dist/assets/*.js; then
+            echo "::error::El host del backend ($host) no aparece en dist/assets/*.js: revisa la variable VITE_API_BASE_URL"
+            exit 1
+          fi
+          entrada=$(grep -oE 'assets/[^"]+\.js' dist/index.html | head -n 1)
+          if [ -z "$entrada" ]; then
+            echo "::error::dist/index.html no referencia ningún assets/*.js"
+            exit 1
+          fi
+          echo "Fichero de entrada: $entrada"
+          echo "ENTRY_JS=$entrada" >> "$GITHUB_ENV"
+
+      - name: Iniciar sesión en Azure (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Orden: primero los assets con hash (no pisan nada en uso), luego el
+      # resto e index.html al final, para que nunca apunte a un asset que aún
+      # no existe. Los assets antiguos se dejan: las pestañas abiertas con el
+      # index anterior los siguen pidiendo.
+      - name: Subir el frontend a $web
+        working-directory: frontend
+        run: |
+          az storage blob upload-batch --auth-mode login --account-name "$STORAGE_ACCOUNT" \
+            -d "$WEB_CONTAINER" -s dist/assets --destination-path assets --overwrite --only-show-errors \
+            --content-cache-control "public, max-age=31536000, immutable" -o none
+          mkdir -p "$RUNNER_TEMP/dist-resto"
+          tar -C dist --exclude=./assets --exclude=./index.html -cf - . | tar -C "$RUNNER_TEMP/dist-resto" -xf -
+          az storage blob upload-batch --auth-mode login --account-name "$STORAGE_ACCOUNT" \
+            -d "$WEB_CONTAINER" -s "$RUNNER_TEMP/dist-resto" --overwrite --only-show-errors \
+            --content-cache-control "public, max-age=300" -o none
+          az storage blob upload-batch --auth-mode login --account-name "$STORAGE_ACCOUNT" \
+            -d "$WEB_CONTAINER" -s dist --pattern index.html --overwrite --only-show-errors \
+            --content-cache-control "no-cache" -o none
+
+      - name: Comprobar el sitio publicado
+        run: |
+          tipo=$(az storage blob show --auth-mode login --account-name "$STORAGE_ACCOUNT" \
+            -c "$WEB_CONTAINER" -n "$ENTRY_JS" --only-show-errors \
+            --query properties.contentSettings.contentType -o tsv)
+          echo "Content-Type de $ENTRY_JS: $tipo"
+          if ! [[ "$tipo" =~ ^(text|application)/(x-)?javascript ]]; then
+            echo "::error::$ENTRY_JS se subió con Content-Type '$tipo', no JavaScript: el navegador no lo ejecutará"
+            exit 1
+          fi
+          for _ in $(seq 1 5); do
+            codigo=$(curl -sS -o index.html -w '%{http_code}' --max-time 30 -H 'Cache-Control: no-cache' "$SITE_URL/" 2>/dev/null) || codigo="sin respuesta"
+            if [ "$codigo" = "200" ] && grep -qF "$ENTRY_JS" index.html; then
+              echo "OK: $SITE_URL/ responde 200 y referencia $ENTRY_JS"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::$SITE_URL/ no devolvió 200 con $ENTRY_JS (HTTP $codigo)"
+          exit 1
