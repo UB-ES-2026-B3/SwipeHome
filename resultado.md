@@ -1,3 +1,36 @@
+# Resultado S13.7 — recorrido integral de avisos compatibles
+
+## Evidencia por criterio
+
+| Criterio | Prueba y resultado |
+|---|---|
+| CA-01 | E2E `test_alert_preferences_publication_notification_and_exploration`: activa desde exploración, consulta el mismo estado en perfil, desactiva y recarga; **pasa con Auth/Firestore Emulator**. |
+| CA-02 | El E2E publica por `POST /api/inmuebles`, procesa `PROPERTY_PUBLISHED` y abre el aviso compatible; **pasa con Firestore Emulator y Azurite local**. |
+| CA-03 | Publicación incompatible sin aviso en E2E; filtro, pausa, cierre y decisión previa cubiertos por `test_explorer_listing_detail_returns_200_or_404_for_all_ineligibility_reasons` y pruebas US13.6; **pasa con Firestore Emulator**. |
+| CA-04 | Cambiar filtros vuelve no elegible el aviso; restablecer filtros conserva alertas. `test_updated_filters_apply_to_future_events_without_revisiting_completed_skip` valida eventos procesados; **pasa con Firestore Emulator/Chromium**. |
+| CA-05 | El botón «Ver vivienda» consulta el detalle real y muestra la publicación sin registrar decisión; **pasa con Chromium contra Django local**. |
+| CA-06 | Al dejar de coincidir con filtros, la UI informa que no está disponible y permite continuar; la API responde 404 ante pausa, cierre, valoración o incompatibilidad; **pasa con Chromium y Firestore Emulator**. |
+| CA-07 | El estado final contiene un solo aviso compatible. Fallo recuperable y dos workers simultáneos se verificaron en `test_processing_failure_is_resumable_without_partial_or_duplicate_notice` y `test_simultaneous_workers_create_one_notice_and_finish_event`; **pasa con Firestore Emulator**. |
+| CA-08 | E2E confirma que la segunda cuenta no hereda filtros/alertas; `ExplorationAlertsApiTests.test_requires_authentication_and_buyer_role` cubre permisos; **pasa con Firestore Emulator**. |
+| CA-09 | Recargas conservan la opción; se esperan los eventos procesados y se inspeccionan preferencias/notificaciones finales. El fallo/reintento se cubre con la prueba de US13.6; **pasa con Firestore Emulator**. |
+
+## Verificación y límites
+
+- E2E integrado: `python -m qa.run --suite e2e --story 13.7`, **1/1**.
+- Componente de reset/alcance: `python -m qa.run --suite components --story 13.7`, **1/1**.
+- Backend solicitado: emuladores Auth/Firestore y `manage.py test accounts properties`, **313/313**.
+- Frontend: `npm test` **48/48**, `npm run lint` correcto y `npm run build` correcto. El build sigue mostrando el aviso de bundle JS superior a 500 kB.
+- El E2E usa Auth/Firestore Emulator, colecciones aisladas y Azurite local para fotos; no se conectó Firebase ni Azure de producción. El fallo y la concurrencia se verifican por separado en pruebas backend; dos workers concurrentes son dos hilos del mismo proceso. Chromium probó viewports de 390 y 1280 px y acciones de teclado, no hardware móvil físico.
+- Los errores de carga/guardado y reintentos de la UI se cubren con los casos Chromium `US 13.1 reintenta la carga de avisos` y `US 13.1 perfil refleja servidor y conserva avisos y filtros si falla el guardado` (evidencia previa; no se repitieron en esta ejecución).
+
+Suposiciones: los filtros se consultan al procesar cada evento; resetearlos deja alertas activas y no borra avisos ya recibidos. No se detectaron fallos de producto que requirieran corrección; se añadió texto aclaratorio y cobertura de estado CLOSED. Fuera de alcance: `npm audit`, reducción del bundle, despliegues/servicios reales y cambios de dependencias.
+
+Archivos modificados: `backend/properties/test_alerts.py`, `backend/properties/workflow_e2e.py`, `backend/qa/fixtures.py`, `backend/qa/run.py`, `frontend/component/flows.spec.mjs`, `frontend/e2e/workflows.mjs`, `frontend/src/components/ExplorationAlerts.jsx`, `Agents mds/us13_backend.md`, `backend/README.md`, `frontend/README.md`, `resultado.md`.
+
+Mensaje de commit propuesto: `test(us13.7): verificar recorrido integral de avisos compatibles`
+
+---
+
 # Resultado US13.6 — preferencias, coincidencias y avisos
 
 ## Evidencia por criterio de aceptación

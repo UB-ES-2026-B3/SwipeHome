@@ -53,3 +53,36 @@ confirma que editar, pausar y reactivar no crean otro `PROPERTY_PUBLISHED`.
 - No se usaron servicios ni credenciales de producción. No se certificó
   hardware móvil ni disponibilidad de índices/servicios remotos.
 
+## S13.7 — recorrido integral desde preferencias hasta exploración
+
+El caso `WorkflowBrowserTests.test_alert_preferences_publication_notification_and_exploration`
+usa Chromium contra la aplicación real y Django `LiveServerTestCase`, con Auth y
+Firestore Emulator y el Blob Emulator Azurite. El Comprador configura el filtro
+desde el explorador, activa avisos con teclado y recarga; tras restablecer
+filtros, vuelve a comprobar su estado desde «Mi perfil». La publicación se hace
+mediante el endpoint real de US3 con una foto válida; el test ejecuta el
+procesador `PROPERTY_PUBLISHED` contra Firestore Emulator de forma controlada y
+el navegador abre el `PROPERTY_MATCH` mediante la consulta protegida del
+explorador. Se comprueba `NOTIFIED` para el compatible y
+`SKIPPED/PREFERENCES_MISMATCH` para el incompatible. El test también cambia y
+restablece filtros, desactiva avisos y verifica el estado final de colecciones
+aisladas.
+
+| Criterio | Evidencia | Resultado y límites |
+|---|---|---|
+| CA-01 — Activación y desactivación | E2E: activar desde «Exploración», consultar el mismo estado en «Mi perfil», desactivar y recargar tras ambos cambios. | **Pasa con Auth/Firestore Emulator.** |
+| CA-02 — Publicación compatible | E2E: activar, publicar por `POST /api/inmuebles`, procesar `PROPERTY_PUBLISHED` y recibir un `PROPERTY_MATCH`. | **Pasa con backend y Firestore Emulator;** Blob usa Azurite local. |
+| CA-03 — Exclusiones | E2E: publicación incompatible no notificada. `test_inactive_and_already_decided_properties_do_not_create_notices` cubre PAUSED y valoraciones previas. | **Pasa con Firestore Emulator.** |
+| CA-04 — Preferencias vigentes | E2E: un aviso deja de abrirse tras cambiar filtros; restablecerlos no cambia el estado de alertas. La suite US13.6 verifica filtros vigentes y que un resultado SKIPPED completado no se reabra. | **Pasa con Firestore Emulator.** |
+| CA-05 — Abrir desde aviso | E2E: «Ver vivienda» abre la publicación compatible; se confirma que no se registra una decisión al abrir. | **Pasa con navegador real contra API local.** |
+| CA-06 — Indisponibilidad | E2E: el cambio de filtro muestra el estado no disponible y permite continuar. `test_explorer_listing_detail_returns_200_or_404_for_all_ineligibility_reasons` verifica 404 para inexistente, pausada, cerrada, valorada y fuera de filtros. | **Pasa con Firestore Emulator y Chromium.** |
+| CA-07 — Sin duplicados | E2E comprueba una sola notificación final; `test_processing_failure_is_resumable_without_partial_or_duplicate_notice` y `test_simultaneous_workers_create_one_notice_and_finish_event` inyectan fallo y ejecutan workers concurrentes. | **Pasa con Firestore Emulator.** La concurrencia se simula con dos hilos, no dos procesos del sistema operativo. |
+| CA-08 — Independencia y permisos | E2E comprueba que la segunda cuenta conserva configuración vacía; `ExplorationAlertsApiTests.test_requires_authentication_and_buyer_role` comprueba autenticación y rol. | **Pasa con Firestore Emulator;** permisos HTTP aislados se prueban con identidad simulada. |
+| CA-09 — Persistencia y recuperación | E2E recarga y verifica la configuración y el procesamiento final de los eventos; el test US13.6 de fallo inspecciona el estado antes/después del reintento. Los casos Chromium US13.1 cubren error de guardado y reintento de carga de alertas. | **Pasa con Firestore Emulator y mocks de UI.** El fallo es inyectado antes del commit, no representa una caída real ni una respuesta perdida. |
+
+El E2E se ejecuta con `python -m qa.run --suite e2e --story 13.7`. El texto
+de alertas explica que solo se evalúan publicaciones posteriores a la activación,
+que se usan los filtros guardados al procesar y que restablecer filtros no borra
+avisos ya recibidos. Chromium valida móvil (390 px), escritorio (1280 px) y
+acciones de teclado. No se probó Azure real ni hardware móvil.
+

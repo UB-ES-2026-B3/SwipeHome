@@ -741,6 +741,7 @@ class FirestoreAlertsTests(SimpleTestCase):
         self.collection("users").document("buyer-1").set({"name": "Buyer", "email": "b@example.com", "role": "BUYER"})
         self.seed("prop-ok", seller_uid="seller-1", title="Piso OK")
         self.seed("prop-paused", seller_uid="seller-1", title="Piso pausado", availability="PAUSED")
+        self.seed("prop-closed", seller_uid="seller-1", title="Piso cerrado", availability="CLOSED")
         self.seed("prop-decided", seller_uid="seller-1", title="Piso decidido")
         self.collection("swipes").document(repository.decision_key("buyer-1", "prop-decided")).set({"decision": "PASS"})
         repository.save_search_preferences("buyer-1", {"min_price": "500.00", "max_price": "1500.00"})
@@ -750,7 +751,7 @@ class FirestoreAlertsTests(SimpleTestCase):
         self.assertEqual(ok_resp.status_code, 200)
         self.assertEqual(ok_resp.json()["id"], "prop-ok")
 
-        for pid in ("prop-missing", "prop-paused", "prop-decided", "prop-filter"):
+        for pid in ("prop-missing", "prop-paused", "prop-closed", "prop-decided", "prop-filter"):
             resp = self.client.get(f"/api/inmuebles/{pid}/exploracion", HTTP_AUTHORIZATION="Bearer buyer-1")
             self.assertEqual(resp.status_code, 404, pid)
             self.assertEqual(resp.json()["error"]["code"], "PROPERTY_NOT_AVAILABLE_IN_EXPLORER")

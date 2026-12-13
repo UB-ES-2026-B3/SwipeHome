@@ -319,3 +319,21 @@ usa API/Auth fixtures, así que la persistencia se verifica por separado en
 Firestore Emulator desde la suite backend; no se usó Firebase/Azure real.
 Los límites por criterio están en [US13 backend](../Agents%20mds/us13_backend.md)
 y [resultado.md](../resultado.md).
+
+## S13.7 — recorrido integral de avisos compatibles
+
+`python -m qa.run --suite e2e --story 13.7` comprueba en Chromium el recorrido
+con backend real local: guardar filtros y activar alertas desde «Mi perfil»,
+comprobar la misma opción en el explorador, publicar viviendas por la API,
+recibir y abrir el aviso compatible, y gestionar cambios de filtros y
+desactivación. Auth/Firestore usan emuladores; las fotos se almacenan en Azurite.
+La interfaz explica el alcance temporal y la independencia entre filtros y
+avisos. El test de componente `US 13.7 restablecer filtros conserva avisos y
+explica su alcance` verifica el reset y el uso de teclado.
+
+La ejecución validada pasó el E2E integrado y el componente, `npm test` (48/48),
+lint y build. El navegador comprobó 390 px y 1280 px; no se probaron dispositivos
+físicos ni servicios Azure/Firebase de producción. El build mantiene el aviso
+existente por un bundle JS superior a 500 kB. Los límites CA están en
+[Agents mds/us13_backend.md](../Agents%20mds/us13_backend.md) y
+[resultado.md](../resultado.md).

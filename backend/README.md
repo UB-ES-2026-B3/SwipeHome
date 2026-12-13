@@ -942,3 +942,19 @@ contrato. La suite Chromium comprobó el flujo de aviso con Auth/API fixtures;
 no representa una conexión de navegador a Firestore. Ver resultados y límites
 por CA en [US13 backend](<../Agents mds/us13_backend.md>) y
 [frontend README](../frontend/README.md). No se probaron servicios de producción.
+
+## S13.7: recorrido integral de avisos compatibles
+
+`python -m qa.run --suite e2e --story 13.7` ejecuta el recorrido con Chromium,
+Django y colecciones Firestore aisladas. La UI guarda filtros y alertas desde
+«Mi perfil», comprueba la misma configuración en exploración, publica anuncios
+por `POST /api/inmuebles`, recibe un aviso compatible y lo abre mediante el
+endpoint de detalle protegido. Se incluyen una publicación incompatible, cambio
+y restablecimiento de filtros, desactivación, recargas y viewport móvil/escritorio
+con acciones de teclado.
+
+La automatización de extremo a extremo usa Auth/Firestore Emulator y Azurite
+local para la foto, no servicios ni credenciales reales. Reintento tras fallo,
+concurrencia, filtros y otros estados no elegibles se verifican además con las
+pruebas de Firestore Emulator de US13.6. Evidencia por CA y límites: [contexto
+US13](<../Agents mds/us13_backend.md>) y [resultado.md](../resultado.md).

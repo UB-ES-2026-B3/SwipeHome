@@ -86,7 +86,8 @@ class EmulatorFixture(LiveServerTestCase):
 
     def setUp(self):
         self.collections = scoped_collections(self, self.db, ("listings", "swipes", "matches", "selections", "notifications",
-                                                                   "preferences", "proposals", "proposal_requests", "selection_events"))
+                                                                   "preferences", "exploration_alerts", "publication_events",
+                                                                   "proposals", "proposal_requests", "selection_events"))
         self.seed("home", "seller")
 
     def seed(self, identifier, seller, **attributes):

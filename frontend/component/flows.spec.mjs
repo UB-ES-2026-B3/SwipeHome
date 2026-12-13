@@ -804,6 +804,25 @@ component('US 13.1 perfil refleja servidor y conserva avisos y filtros si falla 
   assert.deepEqual(await calls(tab, 'saveSearchPreferences'), [])
 })
 
+component('US 13.7 restablecer filtros conserva avisos y explica su alcance', 'SearchPreferencesForm', {
+  replies: {
+    getSearchPreferences: [success({ ...defaults, max_price: '650.00' })],
+    getFilterOptions: [success({ cities: [] })],
+    getExplorationAlerts: [success({ enabled: true, activated_at: stamp })],
+    resetSearchPreferences: [success({})],
+  },
+}, async (tab) => {
+  await tab.text('Solo se evalúan publicaciones posteriores a la activación')
+  await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.preferences-alerts input'))), 'avisos cargados')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+  await tab.keyboardClick('Restablecer filtros')
+  await tab.text('Filtros restablecidos.')
+  assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
+  assert.equal(await tab.evaluate(() => document.querySelector('#pref-max-price').value), '')
+  assert.deepEqual(await calls(tab, 'resetSearchPreferences'), [[]])
+  assert.deepEqual(await calls(tab, 'setExplorationAlerts'), [])
+})
+
 component('US 13.1 reintenta la carga de avisos', 'SearchPreferencesForm', {
   replies: {
     getSearchPreferences: [success(defaults)],

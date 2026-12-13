@@ -43,6 +43,7 @@ STORIES = {
     "10.8": (["properties.test_management.ManagementHttpTests"],
              ["properties.test_management.ManagementFirestoreTests"],
              [MANAGEMENT_BROWSER]),
+    "13.7": ([], [], [BROWSER + ".test_alert_preferences_publication_notification_and_exploration"]),
 }
 
 
