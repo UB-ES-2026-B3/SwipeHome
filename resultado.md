@@ -1,4 +1,94 @@
-﻿# Revisión de US 3.4, 3.5 y 3.6
+# Resultado S13.7 — recorrido integral de avisos compatibles
+
+## Evidencia por criterio
+
+| Criterio | Prueba y resultado |
+|---|---|
+| CA-01 | E2E `test_alert_preferences_publication_notification_and_exploration`: activa desde exploración, consulta el mismo estado en perfil, desactiva y recarga; **pasa con Auth/Firestore Emulator**. |
+| CA-02 | El E2E publica por `POST /api/inmuebles`, procesa `PROPERTY_PUBLISHED` y abre el aviso compatible; **pasa con Firestore Emulator y Azurite local**. |
+| CA-03 | Publicación incompatible sin aviso en E2E; filtro, pausa, cierre y decisión previa cubiertos por `test_explorer_listing_detail_returns_200_or_404_for_all_ineligibility_reasons` y pruebas US13.6; **pasa con Firestore Emulator**. |
+| CA-04 | Cambiar filtros vuelve no elegible el aviso; restablecer filtros conserva alertas. `test_updated_filters_apply_to_future_events_without_revisiting_completed_skip` valida eventos procesados; **pasa con Firestore Emulator/Chromium**. |
+| CA-05 | El botón «Ver vivienda» consulta el detalle real y muestra la publicación sin registrar decisión; **pasa con Chromium contra Django local**. |
+| CA-06 | Al dejar de coincidir con filtros, la UI informa que no está disponible y permite continuar; la API responde 404 ante pausa, cierre, valoración o incompatibilidad; **pasa con Chromium y Firestore Emulator**. |
+| CA-07 | El estado final contiene un solo aviso compatible. Fallo recuperable y dos workers simultáneos se verificaron en `test_processing_failure_is_resumable_without_partial_or_duplicate_notice` y `test_simultaneous_workers_create_one_notice_and_finish_event`; **pasa con Firestore Emulator**. |
+| CA-08 | E2E confirma que la segunda cuenta no hereda filtros/alertas; `ExplorationAlertsApiTests.test_requires_authentication_and_buyer_role` cubre permisos; **pasa con Firestore Emulator**. |
+| CA-09 | Recargas conservan la opción; se esperan los eventos procesados y se inspeccionan preferencias/notificaciones finales. El fallo/reintento se cubre con la prueba de US13.6; **pasa con Firestore Emulator**. |
+
+## Verificación y límites
+
+- E2E integrado: `python -m qa.run --suite e2e --story 13.7`, **1/1**.
+- Componente de reset/alcance: `python -m qa.run --suite components --story 13.7`, **1/1**.
+- Backend solicitado: emuladores Auth/Firestore y `manage.py test accounts properties`, **313/313**.
+- Frontend: `npm test` **48/48**, `npm run lint` correcto y `npm run build` correcto. El build sigue mostrando el aviso de bundle JS superior a 500 kB.
+- El E2E usa Auth/Firestore Emulator, colecciones aisladas y Azurite local para fotos; no se conectó Firebase ni Azure de producción. El fallo y la concurrencia se verifican por separado en pruebas backend; dos workers concurrentes son dos hilos del mismo proceso. Chromium probó viewports de 390 y 1280 px y acciones de teclado, no hardware móvil físico.
+- Los errores de carga/guardado y reintentos de la UI se cubren con los casos Chromium `US 13.1 reintenta la carga de avisos` y `US 13.1 perfil refleja servidor y conserva avisos y filtros si falla el guardado` (evidencia previa; no se repitieron en esta ejecución).
+
+Suposiciones: los filtros se consultan al procesar cada evento; resetearlos deja alertas activas y no borra avisos ya recibidos. No se detectaron fallos de producto que requirieran corrección; se añadió texto aclaratorio y cobertura de estado CLOSED. Fuera de alcance: `npm audit`, reducción del bundle, despliegues/servicios reales y cambios de dependencias.
+
+Archivos modificados: `backend/properties/test_alerts.py`, `backend/properties/workflow_e2e.py`, `backend/qa/fixtures.py`, `backend/qa/run.py`, `frontend/component/flows.spec.mjs`, `frontend/e2e/workflows.mjs`, `frontend/src/components/ExplorationAlerts.jsx`, `Agents mds/us13_backend.md`, `backend/README.md`, `frontend/README.md`, `resultado.md`.
+
+Mensaje de commit propuesto: `test(us13.7): verificar recorrido integral de avisos compatibles`
+
+---
+
+# Resultado US13.6 — preferencias, coincidencias y avisos
+
+## Evidencia por criterio de aceptación
+
+| Criterio | Prueba y comprobación | Resultado |
+|---|---|---|
+| CA-01 | `FirestoreAlertsTests.test_alert_preferences_transition_is_private_and_persistent`: GET/PUT, reintento, desactivación/reactivación y recarga de configuración propia. | Pasa con Firestore Emulator; Auth/rol simulado en estas peticiones. |
+| CA-02 | `test_end_to_end_publication_event_notifies_eligible_buyer_and_skips_retroactive`: publicación nueva compatible y exclusión de activación posterior. `test_editing_and_reactivating_listing_does_not_create_publication_event`. | Pasa con Firestore Emulator y mock Azure Blob. |
+| CA-03 | `test_each_filter_and_filter_combinations_control_new_publication_notices` cubre cada filtro y combinaciones; `test_inactive_and_already_decided_properties_do_not_create_notices` cubre PAUSED y PASS. | Pasa con Firestore Emulator. |
+| CA-04 | `test_updated_filters_apply_to_future_events_without_revisiting_completed_skip`: filtro actualizado aplicado al nuevo evento; el SKIPPED completado no se reabre. | Pasa con Firestore Emulator. |
+| CA-05 | `test_explorer_listing_detail_returns_200_or_404_for_all_ineligibility_reasons` y Chromium `US 13.2 abre el aviso con datos actuales...`. | Pasa con Firestore Emulator y fixtures de UI. |
+| CA-06 | Prueba backend de 404 para vivienda no elegible; Chromium `US 13.2 aviso no disponible...` y `US 13.2 permite reintentar...`. | Pasa con Firestore Emulator y errores API simulados en UI. |
+| CA-07 | `test_processing_failure_is_resumable_without_partial_or_duplicate_notice` y `test_simultaneous_workers_create_one_notice_and_finish_event`; se comprueba estado final en Firestore. | Pasa con Firestore Emulator; concurrencia real entre dos hilos/workers, no dos procesos de sistema operativo. |
+| CA-08 | `ExplorationAlertsApiTests.test_requires_authentication_and_buyer_role` y aislamiento entre dos cuentas en `test_alert_preferences_transition_is_private_and_persistent`. | Pasa; credenciales/roles mockeados en tests HTTP y documentos aislados en Firestore Emulator. |
+| CA-09 | Persistencia tras GET y recuperación tras fallo inyectado; se inspeccionan `attempts`, resultado, evento y número final de avisos. | Pasa con Firestore Emulator; el fallo ocurre antes del commit, no simula indisponibilidad de red real ni respuesta perdida tras commit. |
+
+## Resultado y límites
+
+La suite solicitada `manage.py test accounts properties` finalizó con **313/313
+tests correctos**, sin omisiones, usando Firebase Auth y Firestore Emulator en
+proyecto demo. Azure Blob se simuló. La suite enfocada `properties.test_alerts`
+pasó 23/23. Chromium pasó 11/11 flujos de preferencias/avisos; `npm test` pasó
+48/48; lint y build terminaron correctamente. El build aún muestra aviso de
+bundle JavaScript >500 kB. Las pruebas de navegador usan fixtures Auth/API; no
+demuestran persistencia Firestore desde la UI. No se usaron servicios ni
+credenciales reales ni se probaron dispositivos físicos.
+
+Se corrigió un defecto real: la activación inicialmente devolvía el `update_time`
+del documento, que no coincidía con el valor `SERVER_TIMESTAMP` persistido y
+variaba al volver a leer. Ahora se confirma el timestamp almacenado tras el
+commit y la activación repetida conserva ese valor.
+
+Suposiciones: una vivienda se considera posterior a la activación solo si
+`published_at > activated_at`; los filtros guardados se evalúan cuando se
+procesa el evento y los resultados completados no se recalculan. La prueba de
+concurrencia ejecuta ambos workers simultáneamente en hilos del mismo proceso;
+no verifica aislamiento de procesos del sistema operativo.
+
+Fuera de alcance: reducir el bundle, `npm audit`, despliegue/índices remotos y
+servicios reales. No se cambiaron dependencias. No se creó commit.
+
+Archivos modificados y mensaje propuesto:
+
+- `backend/accounts/repository.py`
+- `backend/properties/test_alerts.py`
+- `backend/README.md`
+- `Agents mds/us13_backend.md`
+- `Agents mds/backend_context.md`
+- `Agents mds/project_context.md`
+- `Agents mds/frontend_context.md`
+- `frontend/README.md`
+- `resultado.md`
+
+`fix(us13.6): verificar y asegurar avisos de exploración idempotentes`
+
+---
+
+# Revisión de US 3.4, 3.5 y 3.6
 
 He revisado la carpeta `Agents mds` y el código de publicación, validación, autenticación y persistencia. **Las tres US son coherentes en su objetivo, pero necesitan concretar el contrato de entrada y la recuperación ante fallos antes de poder considerarse completamente verificables.**
 
@@ -914,3 +1004,79 @@ Archivos modificados por US11.8: `frontend/src/App.jsx`,
 `frontend/component/flows.spec.mjs`, `frontend/README.md`,
 `backend/README.md`, `Agents mds/frontend_context.md`,
 `Agents mds/us11_backend.md` y `resultado.md`.
+
+# US12.5 — Verificación de la API y privacidad del perfil (12 diciembre 2026)
+
+No se necesitó modificar comportamiento de producción: los seis tests
+`accounts.test_presentation.PresentationTests` ya ejercitaban los endpoints
+US12.5. Se reforzaron las comprobaciones de estado final ante bio inválida,
+imagen de exactamente 5 MiB, fallos de subida/Firestore y confirmación de commit
+perdida. Se documentaron contratos y límites en
+[US12 backend](Agents%20mds/us12_backend.md), [README backend](backend/README.md),
+[backend_context](Agents%20mds/backend_context.md) y
+[project_context](Agents%20mds/project_context.md).
+
+| CA | Prueba | Resultado |
+|---|---|---|
+| CA-01 — Presentación propia | `test_own_profile_legacy_validation_and_new_session` para BUYER y SELLER | **Pasa con Auth/Firestore Emulator:** GET/PATCH, bio vacía y máxima, persistencia tras nuevo login. |
+| CA-02 — Fotografía propia | `test_authentication_scope_and_live_revocation`, `test_photo_formats_validation_replacement_and_repeated_delete` | **Pasa con emuladores + mock Azure:** ambos roles suben/leen, sustitución y eliminación/reintento. |
+| CA-03 — Consulta de otra persona | `test_authentication_scope_and_live_revocation` | **Pasa con Auth/Firestore Emulator + mock Azure:** vivienda activa, candidatura pendiente, match confirmado y chat autorizan; la relación rechazada ya no autoriza. |
+| CA-04 — Privacidad y permisos | `test_authentication_scope_and_live_revocation`, `test_own_profile_legacy_validation_and_new_session` | **Pasa con Auth/Firestore Emulator:** terceros reciben 404; token ausente/inválido 401; respuesta pública limitada a los cinco campos permitidos, sin email ni credenciales. Escrituras ligadas al UID autenticado. |
+| CA-05 — Campos opcionales | `test_own_profile_legacy_validation_and_new_session` | **Pasa con Firestore Emulator:** perfil legado sin bio/foto ofrece `""`/`null` y `/api/auth/me` conserva su contrato. |
+| CA-06 — Validaciones | `test_own_profile_legacy_validation_and_new_session`, `test_photo_formats_validation_replacement_and_repeated_delete` | **Pasa con emuladores + mock Azure:** tipos/rangos de bio; JPEG/PNG/WebP reales, contenido falso/truncado, MIME, formato multipart y cantidad; acepta exactamente 5 MiB y rechaza el exceso. |
+| CA-07 — Persistencia y errores | `test_us6_email_validation_and_conflict_with_bio`, `test_upload_and_persistence_failures_and_ambiguous_commit`, `test_concurrent_replacements_and_deferred_cleanup` | **Pasa con Auth/Firestore Emulator y fallos inyectados:** no cambia la bio previa con payload inválido; verifica sustitución concurrente sincronizada, referencia/blob final y reintento de limpieza. Commit cuya confirmación se pierde conserva la foto referenciada. |
+
+Verificación ejecutada desde `backend/`:
+
+```powershell
+npx.cmd --yes --package firebase-tools@15.34.1 firebase emulators:exec --project demo-swipehome-us4 --only auth,firestore --config tests/firebase.json ".venv\Scripts\python.exe -B manage.py test accounts properties --verbosity 2"
+```
+
+Resultado: **305/305 tests correctos, cero omisiones**, `manage.py check` sin
+incidencias. Auth/Firestore se ejecutaron en emuladores locales; Azure Blob se
+sustituyó por `MemoryBlobs`. No se usaron servicios ni credenciales reales, no
+se modificó la interfaz ni las dependencias, y no se ejecutaron pruebas frontend
+porque la US cubre la API backend. No se verificaron la política privada del
+contenedor Azure real ni servicios de producción. La confirmación perdida es un
+fallo simulado después de un commit emulado; prueba conservación del archivo,
+no rollback distribuido.
+
+Archivos modificados: `backend/accounts/test_presentation.py`,
+`backend/README.md`, `Agents mds/us12_backend.md`,
+`Agents mds/backend_context.md`, `Agents mds/project_context.md` y
+`resultado.md`.
+
+# US12.6 — recorrido de presentación desde la interfaz (12 diciembre 2026)
+
+Se corrigió la edición de perfil para que cancelar revierta el borrador, un
+texto de más de 1000 caracteres muestre un error sin enviar, y un GET fallido
+permita reintentar. Se añadieron recorridos Chromium para ambos roles, fotos,
+perfiles relacionados y estados de error/vacío. El test de navegador persiste
+la respuesta en un adaptador local para comprobar la recarga; no escribe en
+Firestore. No se modificaron los endpoints ni se repitió la suite backend de
+US12.5.
+
+| CA | Prueba/comprobación | Resultado |
+|---|---|---|
+| CA-01 — Gestión de presentación propia | Tests Buyer y Seller en `component/flows.spec.mjs`: GET, PATCH, bio vacía, máximo exacto, exceso, cancelar, error con texto pendiente y retry. Guardado por teclado. | **Pasa con mocks.** |
+| CA-02 — Fotografía propia | Tests Buyer y Seller: selección/preview, añadir y conservar fixture al recargar; test Seller además cubre archivo falso, MIME inválido, 5 MiB y exceso, cancelar, sustitución y eliminación en viewport móvil. | **Pasa con mocks.** La UI usa bytes locales; el backend de US12.5 acepta y persiste imágenes con Azure simulado. |
+| CA-03 — Consulta relacionada | `US13.5 abrir una vivienda...` y pruebas US12.6 de matches BUYER, candidaturas SELLER, propuestas y conversación; modal comprueba nombre, rol, bio y carga Blob de foto privada. | **Pasa con mocks.** Las relaciones y permisos de API están cubiertos por US12.5 con Auth/Firestore Emulator y mock Blob. |
+| CA-04 — Privacidad y permisos | Rutas privadas de App, modal accesible desde relación válida y logout que desmonta la página; pruebas backend `test_authentication_scope_and_live_revocation` y `test_own_profile_legacy_validation_and_new_session`. | **Pasa con emuladores/mocks:** backend verifica propietario, relación y campos omitidos; la UI no inyecta un UID ajeno manualmente. |
+| CA-05 — Campos opcionales | Test de perfil propio vacío y diálogo de match sin bio ni foto; `test_own_profile_legacy_validation_and_new_session` para cuenta anterior sin campos. | **Pasa con mocks/emulador.** |
+| CA-06 — Validaciones | Bio de 1000/1001 caracteres; firma/MIME falsos y archivo de 5 MiB/5 MiB+1 en Chromium; validación HTTP de imagen real/falsa en test backend US12.5. | **Pasa con mocks/emulador.** |
+| CA-07 — Persistencia y errores | GET/PATCH 503 y retry, el texto queda en el campo, recarga completa con fixture guardada y logout sin presentación en el DOM; `test_upload_and_persistence_failures_and_ambiguous_commit` y `test_concurrent_replacements_and_deferred_cleanup`. | **Pasa con mocks/emulador.** La persistencia del navegador es simulada; el logout verifica desmontaje/DOM, no inspección del heap. |
+
+Verificación final: Chromium `node --test component/flows.spec.mjs` **40/40**;
+`npm test` **46/46**; `npm run lint` limpio; `npm run build` correcto. El build
+avisa que el bundle minificado supera 500 kB. Viewports 390×844 y 1280×900 son
+emulados en Chrome de escritorio, no hardware móvil. Auth/API de la capa UI son
+fixtures locales; no se usaron Firebase/Azure de producción ni credenciales
+reales. La evidencia backend de US12.5 (305/305, Auth/Firestore Emulator y Blob
+mock) se reutiliza sin repetirla. Detalle y comandos:
+[frontend README](frontend/README.md), [frontend_context.md](Agents%20mds/frontend_context.md),
+[US12 backend](Agents%20mds/us12_backend.md).
+
+Suposiciones: límite de bio vigente de 1000 caracteres y unidad fotográfica
+binaria de 5 MiB; «puntos definidos» significa explorador, matches,
+candidaturas, propuestas y conversación. No se ejecutó `npm audit` ni se
+modificaron dependencias. No hubo commits.

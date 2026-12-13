@@ -61,6 +61,7 @@ export function ExplorationAlerts({ preferences }) {
     <section className="preferences-alerts" aria-labelledby="exploration-alerts-title">
       <h3 id="exploration-alerts-title">Avisos de nuevas viviendas</h3>
       <p>Recibe avisos cuando se publiquen nuevas viviendas compatibles con tus filtros guardados.</p>
+      <p>Solo se evalúan publicaciones posteriores a la activación, con los filtros guardados vigentes al procesarlas. Cambiar o restablecer filtros no reevalúa avisos ya procesados; desactivar no elimina los avisos recibidos.</p>
       {unrestricted && <p>Sin filtros restrictivos recibirás avisos de nuevas viviendas sin restricciones.</p>}
       {loading ? <p role="status">Cargando avisos…</p> : enabled !== null && (
         <label className="preferences-alerts__toggle">
