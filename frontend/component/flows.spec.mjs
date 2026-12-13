@@ -788,7 +788,7 @@ component('US 13.1 perfil refleja servidor y conserva avisos y filtros si falla 
     ],
   },
 }, async (tab) => {
-  await tab.click('Editar preferencias')
+  await tab.keyboardClick('Editar preferencias')
   await waitFor(async () => await tab.evaluate(() => Boolean(document.querySelector('.preferences-alerts input'))), 'avisos cargados')
   assert.equal(await tab.evaluate(() => document.querySelector('.preferences-alerts input').checked), true)
   assert.equal(await tab.evaluate(() => document.body.textContent.includes('sin restricciones')), false)
