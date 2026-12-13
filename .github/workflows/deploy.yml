@@ -91,73 +91,72 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       # Solo la imagen: variables, secretos, escalado e ingress siguen como
-      # están en Azure.
-      # El sufijo fija el nombre de la revisión (<app>--main-<sha>): cada
-      # despliegue crea una revisión nueva y reconocible, aunque la plantilla
-      # tenga un revisionSuffix fijo puesto desde el portal. Si se re-ejecuta
-      # el mismo commit y ese sufijo ya existe, se añade -r<intento>.
+      # están en Azure. No se pide nombre de revisión: la plantilla tiene un
+      # revisionSuffix fijo desde el portal y Azure ignora el sufijo que se
+      # pasa, así que se comprueba el resultado por la imagen, no por el nombre.
       - name: Actualizar la Container App
         run: |
-          sufijo="main-${GITHUB_SHA::7}"
-          if az containerapp revision show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
-            --revision "${CONTAINER_APP}--${sufijo}" --only-show-errors -o none 2>/dev/null; then
-            sufijo="${sufijo}-r${GITHUB_RUN_ATTEMPT}"
-          fi
           az containerapp update -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
-            --image "$IMAGE" --revision-suffix "$sufijo" --only-show-errors -o none
-          echo "Revisión esperada: ${CONTAINER_APP}--${sufijo}"
-          echo "REVISION=${CONTAINER_APP}--${sufijo}" >> "$GITHUB_ENV"
+            --image "$IMAGE" --only-show-errors -o none
+          info=$(az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --only-show-errors \
+            --query "{estado: properties.provisioningState, imagen: properties.template.containers[0].image, error: properties.provisioningError}" \
+            -o json)
+          estado=$(jq -r '.estado // ""' <<<"$info")
+          imagen=$(jq -r '.imagen // ""' <<<"$info")
+          if [ "$estado" != "Succeeded" ] || [ "$imagen" != "$IMAGE" ]; then
+            echo "::error::La Container App no quedó actualizada (provisioningState=${estado:-?}; imagen=${imagen:-ninguna}; esperada=$IMAGE)"
+            if [ "$(jq -r '.error // empty' <<<"$info")" != "" ]; then
+              echo "provisioningError: $(jq -c '.error' <<<"$info")"
+            fi
+            exit 1
+          fi
+          echo "Container App actualizada: provisioningState=$estado, imagen=$imagen"
 
       # La app escala a cero: el primer arranque puede tardar. Se espera hasta
-      # ~4 min a que la revisión nueva esté Provisioned y Healthy, con la
-      # imagen nueva, y a que /api/health responda {"status": "ok"}. No se usa
-      # latestReadyRevisionName: en producción llegó vacío con la revisión ya
-      # sana.
+      # ~4 min a que haya una revisión activa con la imagen nueva, Provisioned
+      # y Healthy, y a que /api/health responda {"status": "ok"}. La revisión
+      # se busca por imagen: ni su nombre ni latestReadyRevisionName son
+      # fiables en esta app.
       - name: Esperar a la revisión nueva y a /api/health
         run: |
           diagnostico() {
             az containerapp revision list -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --only-show-errors \
-              --query "[].{nombre: name, salud: properties.healthState, aprovisionamiento: properties.provisioningState}" \
+              --query "[].{nombre: name, activa: properties.active, imagen: properties.template.containers[0].image, creada: properties.createdTime, salud: properties.healthState, aprovisionamiento: properties.provisioningState, trafico: properties.trafficWeight}" \
               -o table || true
             exit 1
           }
           deadline=$((SECONDS + 240))
-          aprov="" salud="" imagen_ok="" codigo=""
+          nombre="" aprov="" salud="" codigo=""
           while [ "$SECONDS" -lt "$deadline" ]; do
-            info=$(az containerapp revision show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
-              --revision "$REVISION" --only-show-errors \
-              --query "{aprov: properties.provisioningState, salud: properties.healthState}" \
-              -o json 2>/dev/null) || info='{}'
-            aprov=$(jq -r '.aprov // ""' <<<"$info")
-            salud=$(jq -r '.salud // ""' <<<"$info")
+            activas=$(az containerapp revision list -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --only-show-errors \
+              --query "[?properties.active].{nombre: name, imagen: properties.template.containers[0].image, creada: properties.createdTime, salud: properties.healthState, aprov: properties.provisioningState}" \
+              -o json 2>/dev/null) || activas='[]'
+            # Si hay varias activas con la imagen, la más reciente.
+            rev=$(jq -c --arg img "$IMAGE" '[.[] | select(.imagen == $img)] | sort_by(.creada) | last // {}' <<<"$activas" 2>/dev/null) || rev='{}'
+            nombre=$(jq -r '.nombre // ""' <<<"$rev")
+            aprov=$(jq -r '.aprov // ""' <<<"$rev")
+            salud=$(jq -r '.salud // ""' <<<"$rev")
             # Solo Failed es definitivo. Unhealthy puede ser pasajero mientras
             # arranca la réplica: se sigue esperando y sale en el error final.
             if [ "$aprov" = "Failed" ]; then
-              echo "::error::El aprovisionamiento de la revisión $REVISION ha fallado (salud=${salud:-?})"
+              echo "::error::El aprovisionamiento de la revisión $nombre ha fallado (salud=${salud:-?})"
               diagnostico
             fi
             if [ "$aprov" = "Provisioned" ] && [ "$salud" = "Healthy" ]; then
-              if [ -z "$imagen_ok" ]; then
-                image=$(az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --only-show-errors \
-                  --query "properties.template.containers[0].image" -o tsv 2>/dev/null) || image=""
-                if [ "$image" != "$IMAGE" ]; then
-                  echo "::error::La plantilla de la Container App no tiene la imagen desplegada (tiene: ${image:-ninguna}; esperada: $IMAGE)"
-                  diagnostico
-                fi
-                imagen_ok=1
-              fi
               codigo=$(curl -sS -o health.json -w '%{http_code}' --max-time 60 "$BACKEND_URL/api/health" 2>/dev/null) || codigo="sin respuesta"
               if [ "$codigo" = "200" ] && jq -e '.status == "ok"' health.json >/dev/null 2>&1; then
-                echo "OK: revisión $REVISION lista y /api/health responde {\"status\": \"ok\"}"
+                echo "OK: revisión $nombre activa con $IMAGE y /api/health responde {\"status\": \"ok\"}"
                 exit 0
               fi
-              echo "Revisión lista; /api/health todavía no (HTTP $codigo)"
+              echo "Revisión $nombre lista; /api/health todavía no (HTTP $codigo)"
+            elif [ -z "$nombre" ]; then
+              echo "Esperando: ninguna revisión activa con la imagen nueva todavía"
             else
-              echo "Esperando: aprovisionamiento=${aprov:-?} salud=${salud:-?}"
+              echo "Esperando: revisión $nombre aprovisionamiento=${aprov:-?} salud=${salud:-?}"
             fi
             sleep 10
           done
-          echo "::error::En 4 min la revisión $REVISION no quedó lista con /api/health correcto (aprovisionamiento=${aprov:-?}, salud=${salud:-?}, HTTP=${codigo:-no comprobado})"
+          echo "::error::En 4 min no hubo una revisión activa con $IMAGE lista y /api/health correcto (revisión=${nombre:-ninguna}, aprovisionamiento=${aprov:-?}, salud=${salud:-?}, HTTP=${codigo:-no comprobado})"
           diagnostico
 
   frontend:
