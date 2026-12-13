@@ -130,8 +130,10 @@ jobs:
               -o json 2>/dev/null) || info='{}'
             aprov=$(jq -r '.aprov // ""' <<<"$info")
             salud=$(jq -r '.salud // ""' <<<"$info")
-            if [ "$aprov" = "Failed" ] || [ "$salud" = "Unhealthy" ]; then
-              echo "::error::La revisión $REVISION ha fallado (aprovisionamiento=$aprov, salud=$salud)"
+            # Solo Failed es definitivo. Unhealthy puede ser pasajero mientras
+            # arranca la réplica: se sigue esperando y sale en el error final.
+            if [ "$aprov" = "Failed" ]; then
+              echo "::error::El aprovisionamiento de la revisión $REVISION ha fallado (salud=${salud:-?})"
               diagnostico
             fi
             if [ "$aprov" = "Provisioned" ] && [ "$salud" = "Healthy" ]; then
