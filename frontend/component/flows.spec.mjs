@@ -1369,7 +1369,11 @@ component('US 11.8 cerrar sesión limpia el chat, detiene consultas y permite re
     ],
   },
 }, async (tab) => {
-  await tab.text('Mensaje privado')
+  const waitForHistory = (name) => waitFor(() => tab.evaluate((expected) =>
+    document.querySelector('.conversation__header h1')?.innerText.includes(expected) &&
+    document.querySelector('.conversation__messages')?.innerText.includes('Mensaje privado'),
+  name), `Historial del chat con ${name}`)
+  await waitForHistory('Vendedora QA')
   await tab.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await waitFor(async () => (await calls(tab, 'getConversationMessages')).length === 2, 'poll iniciado')
   await tab.click('Cerrar sesión')
@@ -1389,7 +1393,7 @@ component('US 11.8 cerrar sesión limpia el chat, detiene consultas y permite re
   await tab.keyboardClick('Mensajes')
   await tab.text('Vendedora QA')
   await tab.keyboardClick('Abrir conversación con Vendedora QA sobre Piso de prueba')
-  await tab.text('Mensaje privado')
+  await waitForHistory('Vendedora QA')
   await tab.click('Cerrar sesión')
   await tab.text('Encuentra tu')
   await tab.click('Iniciar sesión', 'header')
@@ -1401,8 +1405,7 @@ component('US 11.8 cerrar sesión limpia el chat, detiene consultas y permite re
   await tab.keyboardClick('Mensajes')
   await tab.text('Comprador QA')
   await tab.keyboardClick('Abrir conversación con Comprador QA sobre Piso de prueba')
-  await tab.text('Comprador QA')
-  await tab.text('Mensaje privado')
+  await waitForHistory('Comprador QA')
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Cerrar sesión')), true)
   assert.equal(await tab.evaluate(() => window.qa.calls.filter((record) => record.name === 'login').length), 2)
 })
