@@ -122,6 +122,10 @@ try {
 
   const stale = await account('declined', mobile)
   await stale.text('Piso reformado desde navegador')
+  // Mantiene la vista obsoleta para comprobar que el servidor rechaza la decisión tras el cierre.
+  await stale.send('Network.setBlockedURLs', {
+    urls: [`${new URL(input.backend).origin}/api/inmuebles/*/exploracion*`],
+  })
   const excluded = await account('other', mobile)
   await excluded.text('No hay más viviendas por explorar')
   assert.equal(await excluded.evaluate(() => document.body.innerText.includes('Piso reformado desde navegador')), false)
