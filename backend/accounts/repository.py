@@ -1107,18 +1107,6 @@ def get_exploration_alerts(uid):
     }
 
 
-def _commit_timestamp(tx):
-    write_results = getattr(tx, "write_results", None)
-    commit_time = getattr(write_results[0], "update_time", None) if write_results else None
-    if commit_time is None:
-        commit_time = getattr(tx, "commit_time", None)
-    if commit_time is None:
-        return None
-    if hasattr(commit_time, "ToDatetime"):
-        return commit_time.ToDatetime(tzinfo=timezone.utc)
-    return commit_time
-
-
 def set_exploration_alerts(uid, enabled):
     from .pagination import timestamp
 
@@ -1135,24 +1123,26 @@ def set_exploration_alerts(uid, enabled):
                     "activated_at": current["activated_at"],
                     "updated_at": firestore.SERVER_TIMESTAMP,
                 }, merge=True)
-                return {"enabled": True, "activated_at": current["activated_at"], "tx": tx, "use_commit_time": False}
+                return {"enabled": True, "activated_at": current["activated_at"]}
             tx.set(ref, {
                 "enabled": True,
                 "activated_at": firestore.SERVER_TIMESTAMP,
                 "updated_at": firestore.SERVER_TIMESTAMP,
             })
-            return {"enabled": True, "activated_at": None, "tx": tx, "use_commit_time": True}
+            return {"enabled": True, "activated_at": None, "read_after_commit": True}
         tx.set(ref, {
             "enabled": False,
             "activated_at": None,
             "updated_at": firestore.SERVER_TIMESTAMP,
         }, merge=True)
-        return {"enabled": False, "activated_at": None, "tx": tx, "use_commit_time": False}
+        return {"enabled": False, "activated_at": None}
 
     result = _run_selection_transaction(client, write)
     if not result["enabled"]:
         return {"enabled": False, "activated_at": None}
-    activated_at = _commit_timestamp(result["tx"]) if result.get("use_commit_time") else result["activated_at"]
+    if result.get("read_after_commit"):
+        return get_exploration_alerts(uid)
+    activated_at = result["activated_at"]
     return {
         "enabled": True,
         "activated_at": timestamp(activated_at) if activated_at is not None else None,

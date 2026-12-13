@@ -125,6 +125,7 @@ class PresentationTests(EmulatorFixture):
                     {"photo_url": None}, {"profile_photo": None}, {"name": "x", "bio": ""},
                 ):
                     self.check(self.json_patch(user, invalid), 400)
+                self.assertEqual(self.check(self.api("get", ME, user), 200).json(), profile)
                 self.assertEqual(self.check(self.api("get", ME, token=self.login(user)), 200).json(), profile)
                 self.assertEqual(self.check(self.json_patch(user, {"bio": "  \t\n"}), 200).json()["bio"], "")
                 self.check(self.json_patch(user, {"bio": "texto"}), 200)
@@ -160,6 +161,10 @@ class PresentationTests(EmulatorFixture):
             self.assertEqual(image.content, data)
             self.assertEqual(image.headers["Content-Type"], mime)
             self.assertEqual(self.check(self.api("get", ME, token=self.login("buyer")), 200).json()["photo_url"], path)
+        limit_data = image_bytes("PNG") + b"\0" * (5 * 1024 * 1024 - len(image_bytes("PNG")))
+        self.assertEqual(len(limit_data), 5 * 1024 * 1024)
+        self.check(self.upload("buyer", limit_data, "image/png"), 200)
+        self.assertEqual(self.check(self.api("get", path, "buyer"), 200).content, limit_data)
         for invalid in (
             lambda: self.upload("buyer", b"no image"),
             lambda: self.upload("buyer", image_bytes("JPEG"), "image/png"),
@@ -175,7 +180,8 @@ class PresentationTests(EmulatorFixture):
                     "message": "La fotografía debe ser JPEG, PNG o WebP y no superar 5 MiB.",
                 },
             })
-            self.assertEqual(list(self.storage.items.values()), [data])
+            self.assertEqual(list(self.storage.items.values()), [limit_data])
+            self.assertEqual(self.check(self.api("get", path, "buyer"), 200).content, limit_data)
         for _ in range(2):
             self.assertEqual(self.check(self.api("delete", PHOTO, "buyer"), 204).content, b"")
         self.check(self.api("get", path, "buyer"), 404)
@@ -232,6 +238,8 @@ class PresentationTests(EmulatorFixture):
     def test_upload_and_persistence_failures_and_ambiguous_commit(self):
         self.check(self.upload("buyer"), 200)
         previous = dict(self.storage.items)
+        profile_ref = repository._users().document(self.uids["buyer"])
+        previous_photo = profile_ref.get().get("profile_photo")
 
         def fail_upload():
             raise OSError()
@@ -239,6 +247,7 @@ class PresentationTests(EmulatorFixture):
         self.storage.uploaded = fail_upload
         self.check(self.upload("buyer"), 500)
         self.assertEqual(self.storage.items, previous)
+        self.assertEqual(profile_ref.get().get("profile_photo"), previous_photo)
         self.storage.uploaded = None
         original = repository._run_selection_transaction
 
@@ -250,6 +259,7 @@ class PresentationTests(EmulatorFixture):
         with patch.object(repository, "_run_selection_transaction", side_effect=fail_swap):
             self.check(self.upload("buyer"), 500)
         self.assertEqual(self.storage.items, previous)
+        self.assertEqual(profile_ref.get().get("profile_photo"), previous_photo)
 
         def lose_confirmation(client, operation):
             result = original(client, operation)
@@ -261,6 +271,10 @@ class PresentationTests(EmulatorFixture):
             self.check(self.upload("buyer", image_bytes("PNG", "blue")), 500)
         self.assertEqual(repository.process_photo_cleanup(), 1)
         self.assertEqual(list(self.storage.items.values()), [image_bytes("PNG", "blue")])
+        self.assertNotEqual(profile_ref.get().get("profile_photo"), previous_photo)
+        photo_path = self.profile_path("buyer") + "/photo"
+        self.assertEqual(self.check(self.api("get", photo_path, "buyer"), 200).content,
+                         image_bytes("PNG", "blue"))
 
     def test_concurrent_replacements_and_deferred_cleanup(self):
         self.check(self.upload("buyer"), 200)

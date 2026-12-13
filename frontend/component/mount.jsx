@@ -54,6 +54,7 @@ window.qa = {
     this.logoutCount = 0
     this.expireCount = 0
     this.currentMount = { name, options }
+    sessionStorage.setItem('swipehome-component-mount', JSON.stringify(this.currentMount))
     const logout = async () => {
       this.logoutCount += 1
       this.auth.user = null
@@ -79,11 +80,16 @@ window.qa = {
   async call(name, args) {
     this.calls.push({ name, args })
     let response = this.replies[name]?.shift()
+    sessionStorage.setItem('swipehome-component-mount', JSON.stringify(this.currentMount))
     if (!response && name === 'getPresentation') {
       response = {
         status: 200,
         data: { id: args[0], name: 'Usuario de prueba', role: 'BUYER', bio: '', photo_url: null },
       }
+    }
+    if (!response && name === 'getPresentationPhoto' &&
+      JSON.parse(localStorage.getItem('swipehome-qa-presentation') || '{}').photo_url) {
+      response = { status: 200, data: { __qaBlob: true } }
     }
     if (!response) {
       this.unexpected.push(name)
@@ -95,6 +101,25 @@ window.qa = {
       await gate.promise
     }
     if (response.throw) throw new TypeError(response.throw)
+    if (name === 'getOwnPresentation') {
+      const saved = JSON.parse(localStorage.getItem('swipehome-qa-presentation') || '{}')
+      if (response.status >= 200 && response.status < 300 && Object.keys(saved).length) {
+        response.data = { ...response.data, ...saved }
+      }
+    } else if (name === 'updatePresentationBio' && response.status >= 200 && response.status < 300) {
+      const saved = JSON.parse(localStorage.getItem('swipehome-qa-presentation') || '{}')
+      saved.bio = response.data?.bio ?? args[0]
+      localStorage.setItem('swipehome-qa-presentation', JSON.stringify(saved))
+    } else if (name === 'uploadPresentationPhoto' && response.status >= 200 && response.status < 300) {
+      const saved = JSON.parse(localStorage.getItem('swipehome-qa-presentation') || '{}')
+      saved.photo_url = response.data?.photo_url || '/api/perfil/foto'
+      localStorage.setItem('swipehome-qa-presentation', JSON.stringify(saved))
+    } else if (name === 'deletePresentationPhoto' && response.status >= 200 && response.status < 300) {
+      const saved = JSON.parse(localStorage.getItem('swipehome-qa-presentation') || '{}')
+      saved.photo_url = null
+      localStorage.setItem('swipehome-qa-presentation', JSON.stringify(saved))
+    }
+    if (response.data?.__qaBlob) response.data = new Blob(['qa photo'], { type: 'image/png' })
     return { ok: response.status >= 200 && response.status < 300, ...response }
   },
   release(name) {
@@ -103,4 +128,10 @@ window.qa = {
     deferred.delete(name)
     release()
   },
+}
+
+const previousMount = sessionStorage.getItem('swipehome-component-mount')
+if (previousMount) {
+  const { name, options } = JSON.parse(previousMount)
+  window.qa.mount(name, options)
 }

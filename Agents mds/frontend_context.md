@@ -1,6 +1,34 @@
 # Contexto frontend de SwipeHome
 
-## Integración y verificación vigente US7.4 — 10 noviembre 2026
+
+## US12.6 — verificación del recorrido de presentación (12 diciembre 2026)
+
+`ProfilePage` consulta/edita la bio propia para BUYER y SELLER. Cancelar revierte
+el borrador; bio >1000 muestra error sin enviar y los fallos de GET/PATCH permiten
+reintentar conservando el texto. Las fotos se validan por MIME/firma/tamaño, se
+previsualizan y permiten cancelar, subir, sustituir y eliminar. `PresentationProfileIdentity`
+consulta perfiles en explorador, matches, candidaturas, propuestas y conversación;
+el diálogo muestra estados vacíos/error, retry, rol/foto/bio, cierra con Escape
+y presenta HTML como texto.
+
+La suite `frontend/component/flows.spec.mjs` monta la SPA real en Chromium con
+Auth/API locales simulados. **40/40** flujos pasan; `npm test` pasa **46/46**,
+lint limpio y build correcto. Los escenarios comprueban persistencia fixture al
+recargar, error/reintento, cancelación, 1000/1001 caracteres, archivos falsos,
+5 MiB/límite excedido, reemplazo/borrado, accesos relacionados, teclado, logout
+y viewports 390×844 y 1280×900. La recarga persiste en el adaptador local del
+harness; logout elimina el árbol privado visible, pero no se inspeccionó el heap.
+Es UI verificada con mocks, no persistencia del navegador en Firestore ni
+integración con Azure.
+
+US12.5 aporta la evidencia backend reutilizada: 305/305 tests con Auth/Firestore
+Emulator, mock aislado de Azure Blob, privacidad, relaciones, persistencia,
+validación y fallos. No se repitieron para US12.6. Chromium emula viewports de
+escritorio; no se usó hardware móvil ni servicios/credenciales reales. Detalle
+por CA y comandos: [frontend README](../frontend/README.md), contratos backend:
+[US12 backend](us12_backend.md).
+
+## Integración y verificación vigente US13.6
 
 La autenticación vigente sigue siendo Firebase Auth con ID token Bearer y
 revocación US6.
@@ -107,6 +135,19 @@ idempotencia de US11.7 ya se verificaron con Auth/Firestore Emulator; no se
 repitieron en US11.8. No se probó push, hardware móvil ni servicios reales.
 El informe por CA está en [frontend README](../frontend/README.md) y
 [resultado.md](../resultado.md).
+
+## US13.6 — preferencias y apertura de avisos de vivienda
+
+El recorrido existente de Chromium `US 13.1`/`US 13.2` valida la carga y cambio
+de alertas, reintento, aislamiento Seller, apertura de `PROPERTY_MATCH` con
+datos actuales, revalidación de vivienda, continuación sin decidir, 404 y retry
+de error temporal. Resultado: **11/11** casos relevantes; `npm test` **48/48**,
+lint correcto y build correcto. La UI usa fixtures locales de Auth/API, por lo
+que no simula persistencia Firestore desde el navegador. El estado del aviso y
+la consulta de elegibilidad se verifican aparte con Firestore Emulator; Azure
+Blob se mockea en la publicación. No se probó hardware móvil ni servicios reales.
+Detalle por CA: [US13 backend](us13_backend.md), [frontend README](../frontend/README.md)
+y [resultado.md](../resultado.md).
 
 <details>
 <summary>Historial anterior a US4 (conservado como referencia)</summary>

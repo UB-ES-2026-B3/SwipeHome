@@ -1,5 +1,8 @@
 from datetime import datetime, timezone
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+import time
 from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
@@ -11,6 +14,7 @@ from django.test import SimpleTestCase
 
 from accounts import repository
 from accounts.notification_service import list_notifications
+from properties.preferences import validate_preferences
 from properties import test_firestore as base
 
 
@@ -278,24 +282,25 @@ class PublicationEventsAndNotificationsTests(SimpleTestCase):
         self.assertIs(tx.create.call_args.args[0], result_ref)
         self.assertEqual(tx.create.call_args.args[1]["outcome"], "SKIPPED")
 
-    def test_set_exploration_alerts_builds_response_without_post_commit_read(self):
+    def test_set_exploration_alerts_returns_persisted_server_activation_time(self):
         client = MagicMock()
         ref = client.collection.return_value.document.return_value
-        commit_stamp = datetime(2026, 12, 8, 9, 30, tzinfo=timezone.utc)
-        snap = MagicMock(exists=False)
-        snap.to_dict.return_value = {}
-        ref.get.return_value = snap
+        before = MagicMock(exists=False)
+        before.to_dict.return_value = {}
+        ref.get.return_value = before
         tx = MagicMock()
-        tx.write_results = [SimpleNamespace(update_time=commit_stamp)]
 
         with patch("accounts.repository._selection_client", return_value=client), patch(
             "accounts.repository._run_selection_transaction", side_effect=lambda c, fn: fn(tx)
-        ):
+        ), patch(
+            "accounts.repository.get_exploration_alerts",
+            return_value={"enabled": True, "activated_at": "2026-12-08T09:30:00Z"},
+        ) as read_committed:
             res = repository.set_exploration_alerts("buyer-1", True)
 
         self.assertEqual(res, {"enabled": True, "activated_at": "2026-12-08T09:30:00Z"})
-        # Solo se leyó dentro de la transacción, nunca tras el commit.
         ref.get.assert_called_once_with(transaction=tx)
+        read_committed.assert_called_once_with("buyer-1")
 
     def test_schedule_publication_event_processing_runs_async_without_blocking(self):
         with patch("accounts.repository.process_publication_events") as proc:
@@ -342,6 +347,91 @@ class FirestoreAlertsTests(SimpleTestCase):
         for name in self.collections.values():
             for snap in self.db.collection(name).stream():
                 snap.reference.delete()
+
+    def add_buyer(self, uid, preferences=None):
+        self.collection("users").document(uid).set({"name": uid, "role": "BUYER"})
+        repository.set_exploration_alerts(uid, True)
+        if preferences is not None:
+            values, errors = validate_preferences(preferences)
+            self.assertEqual(errors, {})
+            repository.save_search_preferences(uid, values)
+
+    def create_event(self, listing_id, event_id, published_at):
+        ref = self.collection("publication_events").document(event_id)
+        ref.set({
+            "event_id": event_id,
+            "type": "PROPERTY_PUBLISHED",
+            "inmueble_id": listing_id,
+            "published_at": published_at,
+            "processed": False,
+            "attempts": 0,
+            "last_cursor_uid": None,
+        })
+        return ref
+
+    def create_listing(self, seller_uid="seller-1"):
+        container = MagicMock()
+        container.get_blob_client.return_value = MagicMock(url="https://example.com/photo.jpg")
+        values = {
+            "title": "Ático luminoso",
+            "street": "Calle Mayor 10",
+            "city": "Barcelona",
+            "postal_code": "08001",
+            "description": "Muy soleado",
+            "price": 1200,
+            "surface": 75,
+            "bedrooms": 2,
+            "bathrooms": 1,
+            "people": 2,
+            "shared_accommodation": False,
+        }
+        with patch("accounts.repository.get_container_client", return_value=container), patch(
+            "accounts.repository._schedule_publication_event_processing"
+        ):
+            created = repository.create_listing(
+                seller_uid,
+                values=values,
+                photos=[SimpleUploadedFile("a.jpg", b"img", content_type="image/jpeg")],
+            )
+        return created["id"], f"publication_event_{created['id']}"
+
+    def test_alert_preferences_transition_is_private_and_persistent(self):
+        endpoint = "/api/exploracion/alertas"
+        headers = {"HTTP_AUTHORIZATION": "Bearer buyer-alerts"}
+        other_headers = {"HTTP_AUTHORIZATION": "Bearer buyer-other"}
+
+        initial = self.client.get(endpoint, **headers)
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.json(), {"enabled": False, "activated_at": None})
+
+        enabled = self.client.put(
+            endpoint, '{"enabled": true}', content_type="application/json", **headers,
+        )
+        self.assertEqual(enabled.status_code, 200)
+        first_activation = enabled.json()["activated_at"]
+        self.assertTrue(first_activation)
+
+        repeated = self.client.put(
+            endpoint, '{"enabled": true}', content_type="application/json", **headers,
+        )
+        self.assertEqual(repeated.json()["activated_at"], first_activation)
+        self.assertEqual(self.client.get(endpoint, **other_headers).json(), {
+            "enabled": False, "activated_at": None,
+        })
+
+        disabled = self.client.put(
+            endpoint, '{"enabled": false}', content_type="application/json", **headers,
+        )
+        self.assertEqual(disabled.status_code, 200)
+        self.assertEqual(disabled.json(), {"enabled": False, "activated_at": None})
+
+        time.sleep(0.02)
+        reenabled = self.client.put(
+            endpoint, '{"enabled": true}', content_type="application/json", **headers,
+        )
+        self.assertEqual(reenabled.status_code, 200)
+        self.assertNotEqual(reenabled.json()["activated_at"], first_activation)
+        self.assertEqual(self.client.get(endpoint, **headers).json(), reenabled.json())
 
     def test_end_to_end_publication_event_notifies_eligible_buyer_and_skips_retroactive(self):
         self.collection("users").document("seller-1").set({"name": "Seller", "email": "s@example.com", "role": "SELLER"})
@@ -410,6 +500,207 @@ class FirestoreAlertsTests(SimpleTestCase):
         repository.process_publication_events(limit=10, event_id=event_id)
         self.assertEqual(len(self.rows("notifications")), 1)
 
+    def test_each_filter_and_filter_combinations_control_new_publication_notices(self):
+        filter_cases = (
+            ("city", "Barcelona", "Girona"),
+            ("postal_code", "08001", "08002"),
+            ("min_price", "900.00", "1000.00"),
+            ("max_price", "1000.00", "900.00"),
+            ("min_area", "60.00", "70.00"),
+            ("max_area", "70.00", "60.00"),
+            ("bedrooms", 2, 3),
+            ("min_bathrooms", 1, 2),
+            ("people_offered", 3, 2),
+            ("is_shared", False, True),
+        )
+        expected = {"empty-filters", "combined-match"}
+        for field, matching_value, mismatching_value in filter_cases:
+            matching_uid = f"match-{field}"
+            mismatching_uid = f"miss-{field}"
+            self.add_buyer(matching_uid, {field: matching_value})
+            self.add_buyer(mismatching_uid, {field: mismatching_value})
+            expected.add(matching_uid)
+
+        self.add_buyer("empty-filters")
+        self.add_buyer("combined-match", {
+            "city": " Barcelona ",
+            "postal_code": "08001",
+            "min_price": "900.00",
+            "max_price": "1000.00",
+            "min_area": "60.00",
+            "max_area": "70.00",
+            "bedrooms": 2,
+            "min_bathrooms": 1,
+            "people_offered": 3,
+            "is_shared": False,
+        })
+        self.add_buyer("combined-mismatch", {"city": "Barcelona", "min_price": "1000.00"})
+        self.seed("property-filters")
+        event_id = "publication_event_property-filters"
+        event_ref = self.create_event(
+            "property-filters", event_id, datetime(2099, 1, 1, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=event_id), 1)
+        recipients = {row.to_dict()["recipient_uid"] for row in self.rows("notifications")}
+        self.assertEqual(recipients, expected)
+        self.assertEqual(
+            event_ref.collection("results").document("miss-city").get().to_dict()["outcome"],
+            "SKIPPED",
+        )
+        self.assertEqual(
+            event_ref.collection("results").document("combined-mismatch").get().to_dict()["reason"],
+            "PREFERENCES_MISMATCH",
+        )
+
+    def test_inactive_and_already_decided_properties_do_not_create_notices(self):
+        self.add_buyer("buyer-rated")
+        self.seed("property-rated")
+        self.collection("swipes").document(
+            repository.decision_key("buyer-rated", "property-rated")
+        ).set({"decision": "PASS"})
+        rated_event_id = "publication_event_property-rated"
+        rated_event = self.create_event(
+            "property-rated", rated_event_id, datetime(2099, 1, 1, tzinfo=timezone.utc),
+        )
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=rated_event_id), 1)
+        self.assertEqual(
+            rated_event.collection("results").document("buyer-rated").get().to_dict()["reason"],
+            "ALREADY_DECIDED",
+        )
+
+        self.seed("property-paused", availability="PAUSED")
+        inactive_event_id = "publication_event_property-paused"
+        inactive_event = self.create_event(
+            "property-paused", inactive_event_id, datetime(2099, 1, 1, tzinfo=timezone.utc),
+        )
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=inactive_event_id), 1)
+        self.assertTrue(inactive_event.get().to_dict()["processed"])
+        self.assertEqual(self.rows("notifications"), [])
+
+    def test_updated_filters_apply_to_future_events_without_revisiting_completed_skip(self):
+        self.add_buyer("buyer-filter-update", {"city": "Girona"})
+        first_event_id = "publication_event_old-filter"
+        first_event = self.create_event(
+            "home", first_event_id, datetime(2099, 1, 1, tzinfo=timezone.utc),
+        )
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=first_event_id), 1)
+        self.assertEqual(
+            first_event.collection("results").document("buyer-filter-update").get().to_dict()["outcome"],
+            "SKIPPED",
+        )
+
+        preferences, errors = validate_preferences({"city": "Barcelona"})
+        self.assertEqual(errors, {})
+        repository.save_search_preferences("buyer-filter-update", preferences)
+        self.seed("home-after-filter-update")
+        second_event_id = "publication_event_new-filter"
+        self.create_event(
+            "home-after-filter-update", second_event_id, datetime(2099, 1, 2, tzinfo=timezone.utc),
+        )
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=second_event_id), 1)
+        self.assertEqual(
+            {row.to_dict()["listing_id"] for row in self.rows("notifications")},
+            {"home-after-filter-update"},
+        )
+
+        first_event.update({"processed": False, "last_cursor_uid": None})
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=first_event_id), 1)
+        self.assertEqual(len(self.rows("notifications")), 1)
+
+    def test_disabling_before_processing_prevents_notice_even_after_reactivation(self):
+        self.collection("users").document("buyer-disable").set({"name": "Buyer", "role": "BUYER"})
+        repository.set_exploration_alerts("buyer-disable", True)
+        listing_id, event_id = self.create_listing()
+        repository.set_exploration_alerts("buyer-disable", False)
+
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=event_id), 1)
+        event_ref = self.collection("publication_events").document(event_id)
+        self.assertTrue(event_ref.get().to_dict()["processed"])
+        self.assertEqual(self.rows("notifications"), [])
+
+        repository.set_exploration_alerts("buyer-disable", True)
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=event_id), 0)
+        self.assertEqual(self.rows("notifications"), [])
+        self.assertTrue(self.collection("listings").document(listing_id).get().exists)
+
+    def test_processing_failure_is_resumable_without_partial_or_duplicate_notice(self):
+        self.collection("users").document("buyer-retry").set({"name": "Buyer", "role": "BUYER"})
+        repository.set_exploration_alerts("buyer-retry", True)
+        listing_id, event_id = self.create_listing()
+        event_ref = self.collection("publication_events").document(event_id)
+        real_transaction = repository._run_selection_transaction
+        failed = {"value": False}
+
+        def fail_once(client, callback):
+            if not failed["value"]:
+                failed["value"] = True
+                raise RuntimeError("injected transaction failure")
+            return real_transaction(client, callback)
+
+        with patch("accounts.repository._run_selection_transaction", side_effect=fail_once):
+            self.assertEqual(repository.process_publication_events(limit=1, event_id=event_id), 0)
+
+        self.assertFalse(event_ref.get().to_dict()["processed"])
+        self.assertEqual(event_ref.get().to_dict()["attempts"], 1)
+        self.assertFalse(event_ref.collection("results").document("buyer-retry").get().exists)
+        self.assertEqual(self.rows("notifications"), [])
+
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=event_id), 1)
+        self.assertEqual(repository.process_publication_events(limit=1, event_id=event_id), 0)
+        self.assertTrue(event_ref.get().to_dict()["processed"])
+        self.assertEqual(
+            event_ref.collection("results").document("buyer-retry").get().to_dict()["outcome"],
+            "NOTIFIED",
+        )
+        notices = self.rows("notifications")
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0].to_dict()["listing_id"], listing_id)
+
+    def test_simultaneous_workers_create_one_notice_and_finish_event(self):
+        self.add_buyer("buyer-concurrent")
+        self.seed("property-concurrent")
+        event_id = "publication_event_property-concurrent"
+        event_ref = self.create_event(
+            "property-concurrent", event_id, datetime(2099, 1, 1, tzinfo=timezone.utc),
+        )
+        barrier = Barrier(2)
+        deliver = repository._deliver_property_match_notice
+
+        def synchronize_delivery(*args, **kwargs):
+            barrier.wait(timeout=10)
+            return deliver(*args, **kwargs)
+
+        with patch("accounts.repository._deliver_property_match_notice", side_effect=synchronize_delivery):
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                results = list(workers.map(
+                    lambda _: repository.process_publication_events(
+                        limit=1, batch_size=10, event_id=event_id,
+                    ),
+                    range(2),
+                ))
+
+        self.assertEqual(sum(results), 1)
+        self.assertTrue(event_ref.get().to_dict()["processed"])
+        self.assertEqual(len(self.rows("notifications")), 1)
+        result = event_ref.collection("results").document("buyer-concurrent").get()
+        self.assertTrue(result.exists)
+        self.assertEqual(result.to_dict()["outcome"], "NOTIFIED")
+
+    def test_editing_and_reactivating_listing_does_not_create_publication_event(self):
+        listing_id, event_id = self.create_listing()
+        self.assertEqual(len(self.rows("publication_events")), 1)
+        self.assertTrue(self.collection("publication_events").document(event_id).get().exists)
+
+        repository.update_listing("seller-1", listing_id, {"title": "Título editado"}, expected_version=1)
+        repository.pause_listing("seller-1", listing_id, expected_version=2)
+        repository.reactivate_listing("seller-1", listing_id, expected_version=3)
+
+        events = self.rows("publication_events")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].id, event_id)
+        self.assertEqual(events[0].to_dict()["type"], "PROPERTY_PUBLISHED")
+
     def test_concurrent_cursor_advance_does_not_regress_persisted_cursor(self):
         self.collection("users").document("seller-1").set({"name": "Seller", "email": "s@example.com", "role": "SELLER"})
         self.collection("users").document("buyer-a").set({"name": "A", "email": "a@example.com", "role": "BUYER"})
@@ -450,6 +741,7 @@ class FirestoreAlertsTests(SimpleTestCase):
         self.collection("users").document("buyer-1").set({"name": "Buyer", "email": "b@example.com", "role": "BUYER"})
         self.seed("prop-ok", seller_uid="seller-1", title="Piso OK")
         self.seed("prop-paused", seller_uid="seller-1", title="Piso pausado", availability="PAUSED")
+        self.seed("prop-closed", seller_uid="seller-1", title="Piso cerrado", availability="CLOSED")
         self.seed("prop-decided", seller_uid="seller-1", title="Piso decidido")
         self.collection("swipes").document(repository.decision_key("buyer-1", "prop-decided")).set({"decision": "PASS"})
         repository.save_search_preferences("buyer-1", {"min_price": "500.00", "max_price": "1500.00"})
@@ -459,7 +751,7 @@ class FirestoreAlertsTests(SimpleTestCase):
         self.assertEqual(ok_resp.status_code, 200)
         self.assertEqual(ok_resp.json()["id"], "prop-ok")
 
-        for pid in ("prop-missing", "prop-paused", "prop-decided", "prop-filter"):
+        for pid in ("prop-missing", "prop-paused", "prop-closed", "prop-decided", "prop-filter"):
             resp = self.client.get(f"/api/inmuebles/{pid}/exploracion", HTTP_AUTHORIZATION="Bearer buyer-1")
             self.assertEqual(resp.status_code, 404, pid)
             self.assertEqual(resp.json()["error"]["code"], "PROPERTY_NOT_AVAILABLE_IN_EXPLORER")
