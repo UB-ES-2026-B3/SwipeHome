@@ -78,6 +78,8 @@ desde la consola de Firebase al terminar.
 | `POST` | `/api/inmuebles/{id}/retirar` | Cerrar manualmente el anuncio (`{"version":N}`): 200 / 400 / 401 / 403 / 404 / 409 / 500 |
 | `GET` | `/api/inmuebles/explorar` | Viviendas pendientes BUYER paginadas. |
 | `POST` | `/api/inmuebles/{id}/decision` | Decisión BUYER; LIKE crea match y aviso: 201 / 200 / 400 / 401 / 403 / 404 / 409 / 500 |
+| `GET/PUT` | `/api/exploracion/alertas` | Consultar/actualizar avisos propios de BUYER; PUT acepta solo `{"enabled": boolean}`. |
+| `GET` | `/api/inmuebles/{id}/exploracion` | Detalle BUYER solo si la vivienda sigue elegible en el explorador: 200 / 400 / 401 / 403 / 404 / 500. |
 | `GET` | `/api/health` | Comprobación de vida. No toca Firebase. |
 | `POST` | `/api/auth/register` | `{name, email, password, role}` → 201 / 400 / 409 / 500 |
 | `GET` | `/api/auth/me` | `Authorization: Bearer <ID token>` → 200 / 401 / 404 / 500 |
@@ -922,6 +924,44 @@ actualización de la interfaz se verificó aparte en US11.8 con Chromium y API
 mockeada; el alcance y sus límites están en
 [frontend README](../frontend/README.md) y [US11 backend context](../Agents%20mds/us11_backend.md).
 
+## US13.6: preferencias y avisos de nuevas viviendas
+
+Las preferencias de aviso viven en `exploration_alerts/{uid}` y son
+independientes de `search_preferences/{uid}`. Se conserva `activated_at` al
+repetir la activación; una nueva activación tras deshabilitar guarda el instante
+del servidor confirmado. Solo se notifica una publicación posterior que cumpla
+los filtros vigentes y que el comprador no haya valorado. La evaluación crea
+transaccionalmente el resultado por comprador y el `PROPERTY_MATCH` con ID
+determinista; así se pueden reintentar eventos pendientes sin duplicar avisos.
+Editar, pausar o reactivar un anuncio no crea un nuevo `PROPERTY_PUBLISHED`.
+Abrir el aviso consulta otra vez `/api/inmuebles/{id}/exploracion`; 404 significa
+que ya no está disponible en el explorador y no registra LIKE/PASS.
+
+El comando de emuladores de la sección Tests pasó **313 tests** sin omisiones.
+Incluye transiciones y aislamiento de alertas, filtros individuales/combinados,
+ausencia de retroactividad, estados no elegibles, reintento tras fallo inyectado,
+dos workers simultáneos contra Firestore Emulator, y consulta individual.
+La publicación usa Azure Blob mock; la identidad se simula en los tests de
+contrato. La suite Chromium comprobó el flujo de aviso con Auth/API fixtures;
+no representa una conexión de navegador a Firestore. Ver resultados y límites
+por CA en [US13 backend](<../Agents mds/us13_backend.md>) y
+[frontend README](../frontend/README.md). No se probaron servicios de producción.
+
+## S13.7: recorrido integral de avisos compatibles
+
+`python -m qa.run --suite e2e --story 13.7` ejecuta el recorrido con Chromium,
+Django y colecciones Firestore aisladas. La UI guarda filtros y alertas desde
+«Mi perfil», comprueba la misma configuración en exploración, publica anuncios
+por `POST /api/inmuebles`, recibe un aviso compatible y lo abre mediante el
+endpoint de detalle protegido. Se incluyen una publicación incompatible, cambio
+y restablecimiento de filtros, desactivación, recargas y viewport móvil/escritorio
+con acciones de teclado.
+
+La automatización de extremo a extremo usa Auth/Firestore Emulator y Azurite
+local para la foto, no servicios ni credenciales reales. Reintento tras fallo,
+concurrencia, filtros y otros estados no elegibles se verifican además con las
+pruebas de Firestore Emulator de US13.6. Evidencia por CA y límites: [contexto
+US13](<../Agents mds/us13_backend.md>) y [resultado.md](../resultado.md).
 ## US12.5: verificación de la API y privacidad del perfil
 
 La presentación vive en el perfil Firestore existente y es aditiva: cuentas

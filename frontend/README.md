@@ -90,6 +90,14 @@ detallados están en
 
 ## Exploración y decisiones (US4.10)
 
+Los compradores pueden activar o desactivar los avisos de nuevas viviendas
+desde los filtros del explorador o las preferencias de «Mi perfil». La opción
+se guarda por separado de los filtros mediante `/api/exploracion/alertas`;
+los avisos utilizan los filtros guardados, no los cambios aún sin aplicar.
+Desde una notificación de vivienda compatible se consulta de nuevo
+`GET /api/inmuebles/{id}/exploracion` antes de mostrar la tarjeta. Abrirla no
+registra ninguna decisión; si ya no está disponible, se puede seguir explorando.
+
 BuyerHome consulta `GET /api/inmuebles/explorar?limit=20&cursor=...` y envía
 decisiones a `POST /api/inmuebles/{id}/decision` con solo
 `{"decision":"LIKE"|"PASS"}`. Conserva el cursor al vaciar cada página; cambia
@@ -333,3 +341,37 @@ se usaron credenciales/servicios de producción ni hardware móvil físico. Azur
 real no se probó, no se cambiaron dependencias y `npm audit` no se ejecutó.
 Detalle por CA: [resultado.md](../resultado.md) y
 [docs/TESTING.md](../docs/TESTING.md).
+
+## US13.6 — preferencias y apertura de avisos de vivienda
+
+Se validó en Chromium la sección de preferencias y el acceso a la vivienda desde
+`PROPERTY_MATCH`: carga/reintento de preferencias, activación independiente de
+filtros, permisos de Seller, datos actuales, fotografías, continuación sin
+decidir, estado no disponible y retry de error temporal. Los casos existentes
+son `US 13.1` y `US 13.2` en `component/flows.spec.mjs`.
+
+Ejecución: `node --test --test-name-pattern='US 13.1|US 13.2' component/flows.spec.mjs`
+**11/11**, `npm test` **48/48**, `npm run lint` correcto y `npm run build`
+correcto. El build mantiene el aviso de bundle JS superior a 500 kB. Chromium
+usa API/Auth fixtures, así que la persistencia se verifica por separado en
+Firestore Emulator desde la suite backend; no se usó Firebase/Azure real.
+Los límites por criterio están en [US13 backend](../Agents%20mds/us13_backend.md)
+y [resultado.md](../resultado.md).
+
+## S13.7 — recorrido integral de avisos compatibles
+
+`python -m qa.run --suite e2e --story 13.7` comprueba en Chromium el recorrido
+con backend real local: guardar filtros y activar alertas desde «Mi perfil»,
+comprobar la misma opción en el explorador, publicar viviendas por la API,
+recibir y abrir el aviso compatible, y gestionar cambios de filtros y
+desactivación. Auth/Firestore usan emuladores; las fotos se almacenan en Azurite.
+La interfaz explica el alcance temporal y la independencia entre filtros y
+avisos. El test de componente `US 13.7 restablecer filtros conserva avisos y
+explica su alcance` verifica el reset y el uso de teclado.
+
+La ejecución validada pasó el E2E integrado y el componente, `npm test` (48/48),
+lint y build. El navegador comprobó 390 px y 1280 px; no se probaron dispositivos
+físicos ni servicios Azure/Firebase de producción. El build mantiene el aviso
+existente por un bundle JS superior a 500 kB. Los límites CA están en
+[Agents mds/us13_backend.md](../Agents%20mds/us13_backend.md) y
+[resultado.md](../resultado.md).

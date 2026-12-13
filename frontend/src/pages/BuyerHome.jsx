@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { decideProperty, exploreProperties, getExplorerListingDetail } from '../api/properties'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { decideProperty, exploreProperties, getExplorerProperty, getExplorerListingDetail } from '../api/properties'
 import { DashboardHeader } from '../components/DashboardHeader'
 import { IconHeart } from '../components/IconHeart'
 import { PresentationProfileIdentity } from '../components/PresentationProfileIdentity'
@@ -15,6 +15,8 @@ const INTERACTIVE = 'button, a, input, select, textarea'
 
 export function BuyerHome() {
   const { expireSession } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const alertPropertyId = searchParams.get('aviso')
   const navigate = useNavigate()
   const [properties, setProperties] = useState([])
   const [status, setStatus] = useState('loading')
@@ -27,62 +29,119 @@ export function BuyerHome() {
   const [preferencesOpen, setPreferencesOpen] = useState(false)
   const pointer = useRef(null)
   const decisionLock = useRef(false)
+  const loadingLock = useRef(null)
+  const requestVersion = useRef(0)
   const propertyRefreshLock = useRef(false)
-  const loadingLock = useRef(false)
   const nextCursor = useRef(null)
+  const skippedAlertId = useRef(null)
 
   const property = properties[0]
+
+  const invalidateRequests = useCallback(() => {
+    requestVersion.current++
+    loadingLock.current = null
+  }, [])
 
   function openProperty() {
     if (property) navigate(`/inmuebles/${encodeURIComponent(property.id)}`)
   }
 
   const loadProperties = useCallback(async (reset = false, showLoading = true) => {
-    if (loadingLock.current) return
-    loadingLock.current = true
+    if (loadingLock.current !== null) return
+    const request = ++requestVersion.current
+    loadingLock.current = request
     if (reset) nextCursor.current = null
     if (showLoading) {
       setStatus('loading')
       setError('')
     }
     try {
-      const result = await exploreProperties(reset ? null : nextCursor.current)
-      if (!result.ok) {
-        if (result.status === 401) {
-          await expireSession()
+      let cursor = reset ? null : nextCursor.current
+      let items
+      const visitedCursors = new Set()
+      do {
+        const result = await exploreProperties(cursor)
+        if (requestVersion.current !== request) return
+        if (!result.ok) {
+          if (result.status === 401) {
+            await expireSession()
+            return
+          }
+          setError(result.data?.error || 'No se pudieron cargar las viviendas.')
+          setStatus('error')
           return
         }
-        setError(result.data?.error || 'No se pudieron cargar las viviendas.')
-        setStatus('error')
-        return
-      }
-      const items = result.data.items || []
+        items = (result.data.items || []).filter((item) => item.id !== skippedAlertId.current)
+        cursor = result.data.next_cursor || null
+        if (cursor && visitedCursors.has(cursor)) {
+          setError('No se pudieron cargar más viviendas. Inténtalo de nuevo.')
+          setStatus('error')
+          return
+        }
+        if (cursor) visitedCursors.add(cursor)
+      } while (items.length === 0 && cursor)
       setProperties((current) => reset ? items : [...current, ...items])
-      nextCursor.current = result.data.next_cursor || null
+      nextCursor.current = cursor
       setStatus('ready')
     } catch {
-      setError('No hay conexión con el servidor. Inténtalo de nuevo.')
-      setStatus('error')
+      if (requestVersion.current === request) {
+        setError('No hay conexión con el servidor. Inténtalo de nuevo.')
+        setStatus('error')
+      }
     } finally {
-      loadingLock.current = false
+      if (loadingLock.current === request) loadingLock.current = null
+    }
+  }, [expireSession])
+
+  const loadAlertProperty = useCallback(async (propertyId, signal) => {
+    const request = ++requestVersion.current
+    setStatus('loading')
+    setError('')
+    setDecisionError('')
+    try {
+      const result = await getExplorerProperty(propertyId, signal)
+      if (signal?.aborted || requestVersion.current !== request) return
+      if (result.status === 401) {
+        await expireSession()
+      } else if (result.status === 404) {
+        setStatus('unavailable')
+      } else if (!result.ok || result.data?.id !== propertyId) {
+        setError(typeof result.data?.error === 'string' ? result.data.error : 'No se pudo cargar la vivienda.')
+        setStatus('error')
+      } else {
+        setProperties([result.data])
+        setStatus('ready')
+      }
+    } catch {
+      if (!signal?.aborted && requestVersion.current === request) {
+        setError('No hay conexión con el servidor. Inténtalo de nuevo.')
+        setStatus('error')
+      }
     }
   }, [expireSession])
 
   const refreshCurrentProperty = useCallback(async () => {
     if (preferencesOpen || decisionLock.current || propertyRefreshLock.current || status === 'loading') return
+    if (alertPropertyId && (status !== 'ready' || !property)) return
     if (status === 'error' || !property) {
       await loadProperties(true, false)
       return
     }
 
     propertyRefreshLock.current = true
+    const request = requestVersion.current
     try {
       const result = await getExplorerListingDetail(property.id)
+      if (requestVersion.current !== request) return
       if (result.status === 401) {
         await expireSession()
         return
       }
       if (result.status === 404) {
+        if (alertPropertyId) {
+          setStatus('unavailable')
+          return
+        }
         setProperties((current) => current[0]?.id === property.id ? current.slice(1) : current)
         if (properties.length === 1 && nextCursor.current) await loadProperties(false, false)
         return
@@ -93,18 +152,42 @@ export function BuyerHome() {
       setProperties((current) => current[0]?.id === property.id ? [result.data, ...current.slice(1)] : current)
       setDecisionError((current) => current.startsWith('No se pudo actualizar') ? '' : current)
     } catch (failure) {
-      setDecisionError(failure.message || 'No se pudo actualizar la vivienda. Inténtalo de nuevo.')
+      if (requestVersion.current === request) {
+        setDecisionError(failure.message || 'No se pudo actualizar la vivienda. Inténtalo de nuevo.')
+      }
     } finally {
       propertyRefreshLock.current = false
     }
-  }, [expireSession, loadProperties, preferencesOpen, properties.length, property, status])
+  }, [alertPropertyId, expireSession, loadProperties, preferencesOpen, properties.length, property, status])
 
   useVisiblePolling(() => refreshCurrentProperty())
 
   useEffect(() => {
-    const task = window.setTimeout(() => loadProperties(true, false), 0)
-    return () => window.clearTimeout(task)
-  }, [loadProperties])
+    const controller = new AbortController()
+    const task = window.setTimeout(() => {
+      if (alertPropertyId) loadAlertProperty(alertPropertyId, controller.signal)
+      else loadProperties(true, false)
+    }, 0)
+    return () => {
+      window.clearTimeout(task)
+      controller.abort()
+      invalidateRequests()
+    }
+  }, [alertPropertyId, invalidateRequests, loadAlertProperty, loadProperties])
+
+  function continueExploring() {
+    if (!alertPropertyId) return
+    skippedAlertId.current = alertPropertyId
+    setStatus('loading')
+    setProperties([])
+    setRetryDecision(null)
+    setDecisionError('')
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current)
+      next.delete('aviso')
+      return next
+    }, { replace: true })
+  }
 
   async function handleDecision(decision = retryDecision) {
     if (!property || !decision || decisionLock.current) return
@@ -124,17 +207,22 @@ export function BuyerHome() {
           ? result.data?.match?.listing_id === property.id && Boolean(result.data.match.id)
           : result.data?.match === null)
       if (result.ok && validConfirmation) {
-        const remaining = properties.slice(1)
-        setProperties(remaining)
-        setRetryDecision(null)
-        if (remaining.length === 0 && nextCursor.current) await loadProperties()
+        if (alertPropertyId) {
+          continueExploring()
+        } else {
+          const remaining = properties.slice(1)
+          setProperties(remaining)
+          setRetryDecision(null)
+          if (remaining.length === 0 && nextCursor.current) await loadProperties()
+        }
       } else if (result.ok) {
         setDecisionError('El servidor no confirmó la decisión. Inténtalo de nuevo.')
         setRetryDecision(decision)
       } else if (result.status === 409) {
         setDecisionError('Esta vivienda ya tenía una decisión. Actualizando el explorador…')
         setRetryDecision(null)
-        await loadProperties(true)
+        if (alertPropertyId) await loadAlertProperty(alertPropertyId)
+        else await loadProperties(true)
       } else if (result.status === 401) {
         setDecisionError('Tu sesión ha caducado. Inicia sesión de nuevo.')
         await expireSession()
@@ -232,7 +320,15 @@ export function BuyerHome() {
         {status === 'error' && (
           <div className="property-explorer__message property-explorer__message--error" role="alert">
             <p>{error}</p>
-            <button type="button" className="btn btn--ghost" onClick={() => loadProperties(true)}>Reintentar</button>
+            <button type="button" className="btn btn--ghost"
+              onClick={() => alertPropertyId ? loadAlertProperty(alertPropertyId) : loadProperties(true)}>Reintentar</button>
+            {alertPropertyId && <button type="button" className="btn btn--ghost" onClick={continueExploring}>Continuar explorando</button>}
+          </div>
+        )}
+        {status === 'unavailable' && (
+          <div className="property-explorer__message" role="status">
+            <p>Esta vivienda ya no está disponible en tu explorador. Puede que ya la hayas valorado, no esté activa o no coincida con tus filtros actuales.</p>
+            <button type="button" className="btn btn--ghost" onClick={continueExploring}>Continuar explorando</button>
           </div>
         )}
         {status === 'ready' && !property && (
@@ -243,6 +339,11 @@ export function BuyerHome() {
         )}
         {status === 'ready' && property && (
           <div className="buyer-swipe-deck">
+            {alertPropertyId && (
+              <button type="button" className="btn btn--ghost" onClick={continueExploring} disabled={decisionBusy}>
+                Continuar explorando
+              </button>
+            )}
             <article
               className={`property-card buyer-swipe-card${dragging ? ' buyer-swipe-card--dragging' : ''}`}
               style={{ '--swipe-offset': `${offset}px`, '--swipe-angle': `${offset / 14}deg` }}
@@ -295,9 +396,10 @@ export function BuyerHome() {
             onCancel={() => setPreferencesOpen(false)}
             onSaved={() => {
               setPreferencesOpen(false)
-              loadProperties(true)
+              if (alertPropertyId) continueExploring()
+              else loadProperties(true)
             }}
-            onReset={() => loadProperties(true)}
+            onReset={() => alertPropertyId ? loadAlertProperty(alertPropertyId) : loadProperties(true)}
           />
         </div>
       )}

@@ -45,24 +45,18 @@ try {
   await seller.fill('#password', 'incorrecta')
   await seller.keyboardClick('Iniciar sesión')
   await seller.text('Email o contraseña incorrectos.')
-  await waitFor(() => seller.evaluate(() => {
-    const submit = document.querySelector('form button[type=submit]')
-    return Boolean(submit && !submit.disabled)
-  }), 'formulario de login disponible')
   await seller.fill('#password', input.newPassword)
-  await waitFor(() => seller.evaluate((password) => {
-    const field = document.querySelector('#password')
-    return field?.value === password && !document.querySelector('form [role="alert"]')
-  }, input.newPassword), 'contraseña corregida en el formulario de login')
-  await seller.keyboardClick('Iniciar sesión')
-  await waitFor(async () => {
-    const { path, error } = await seller.evaluate(() => ({
-      path: location.pathname,
-      error: document.querySelector('form [role="alert"]')?.innerText,
-    }))
-    if (error) throw new Error(`Login del Vendedor: ${error}`)
-    return path === '/vendedor/inicio'
-  }, 'login del Vendedor')
+  // Tras el error, comprueba los campos y envía el formulario sin depender del foco.
+  await waitFor(() => seller.evaluate((email, password) => {
+    const submit = document.querySelector('form button[type=submit]:enabled')
+    if (!submit || submit.form.elements.email.value !== email ||
+        submit.form.elements.password.value !== password || submit.form.querySelector('[role=alert]')) {
+      return false
+    }
+    submit.form.requestSubmit(submit)
+    return true
+  }, input.sellerEmail, input.newPassword), 'reenvío del login con las credenciales corregidas')
+  await waitFor(async () => await pathOf(seller) === '/vendedor/inicio', 'login del Vendedor')
   await seller.text('Sin inmuebles publicados')
 
   const beforeReload = await seller.evaluate(() => performance.timeOrigin)
