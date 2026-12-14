@@ -15,6 +15,14 @@ proveedor ni se incorpora un segundo sistema de usuarios.
 
 ## Estado funcional y contratos
 
+Exploración y ficha individual incluyen `seller_id`, `seller_name` (texto o
+null) y `seller_has_photo` (booleano). Tras paginar se agrupan los UID de
+la página para leer perfiles SELLER en Firestore y nombres en Auth por lote.
+Se conserva el nombre de registro solo si Auth carece de display_name.
+Una referencia rota o un perfil sin nombre deja constancia en el log por ID de
+anuncio y devuelve null/false. Revisar seller_uid, users/{uid} y Auth antes de
+corregir datos. Los anuncios sin seller_uid válido siguen sujetos a la validación US4.
+
 | US | Resultado implementado |
 |---|---|
 | 4.4 | GET `/api/inmuebles/explorar`, solo BUYER. Publicaciones completas, pendientes del Comprador; fotografías completas en el orden existente; paginación por fecha e ID. |

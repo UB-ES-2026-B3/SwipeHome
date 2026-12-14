@@ -329,7 +329,8 @@ class FirestoreDecisionTests(SimpleTestCase):
         with patch.object(self.db, "get_all", wraps=self.db.get_all) as reads:
             first = self.explore(limit="2").json()
         self.assertEqual([r["id"] for r in first["items"]], ["home", "b"])
-        self.assertEqual(reads.call_count, 3)  # 3 lotes, no 48 consultas individuales.
+        self.assertEqual(reads.call_count, 4)  # 3 lotes de decisiones y uno de vendedores.
+        self.assertEqual(len(reads.call_args.args[0]), 1)  # Vendedor compartido.
         last = self.explore(limit="2", cursor=first["next_cursor"]).json()
         self.assertEqual([r["id"] for r in last["items"]], ["a"])
         self.assertIsNone(last["next_cursor"])

@@ -374,7 +374,8 @@ export function BuyerHome() {
               )}
               <div className="property-card__body">
                 <h2>{property.title}</h2>
-                <PresentationProfileIdentity uid={property.seller_id} name={property.seller_name || 'Vendedor'} />
+                <PresentationProfileIdentity key={property.seller_id} uid={property.seller_id}
+                  name={property.seller_name || 'Nombre no disponible'} hasPhoto={Boolean(property.seller_has_photo)} />
                 <div className="property-card__actions">
                   <button type="button" className="swipe-btn swipe-btn--pass" onClick={() => handleDecision('PASS')}
                     disabled={decisionBusy} aria-label="No me interesa" title="No me interesa">✕</button>

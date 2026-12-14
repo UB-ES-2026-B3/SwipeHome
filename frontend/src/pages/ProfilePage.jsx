@@ -105,11 +105,25 @@ export function ProfilePage() {
   const [savingPhoto, setSavingPhoto] = useState(false)
   const bioLock = useRef(false)
   const photoLock = useRef(false)
+  const initialPhoto = useRef(null)
 
   useEffect(() => {
     if (!user?.uid) return undefined
     const controller = new AbortController()
-    let photoObjectUrl = null
+
+    async function loadPhoto() {
+      const request = new AbortController()
+      initialPhoto.current = request
+      try {
+        const image = await getPresentationPhoto(user.uid, request.signal)
+        if (request.signal.aborted) return
+        if (image.status === 401) return await expireSession()
+        if (!image.ok || !(image.data instanceof Blob)) throw new Error()
+        setSavedPhotoSrc(URL.createObjectURL(image.data))
+      } catch {
+        if (!request.signal.aborted) setPhotoError('No se pudo cargar la fotografía guardada.')
+      }
+    }
 
     async function loadPresentation() {
       try {
@@ -119,26 +133,14 @@ export function ProfilePage() {
           await expireSession()
           return
         }
-        if (!result.ok || !result.data?.id) throw new Error(apiError(result.data, 'No se pudo cargar la presentación.'))
+        if (!result.ok || result.data?.uid !== user.uid) throw new Error(apiError(result.data, 'No se pudo cargar la presentación.'))
         setBio(result.data.bio || '')
         setSavedBio(result.data.bio || '')
         setSavedPhotoUrl(result.data.photo_url || null)
-        if (result.data.photo_url) {
-          const image = await getPresentationPhoto(user.uid, controller.signal)
-          if (controller.signal.aborted) return
-          if (image.status === 401) {
-            await expireSession()
-            return
-          }
-          if (!image.ok || !(image.data instanceof Blob)) {
-            setPhotoError('No se pudo cargar la fotografía guardada.')
-          } else {
-            photoObjectUrl = URL.createObjectURL(image.data)
-            setSavedPhotoSrc(photoObjectUrl)
-          }
-        }
+        if (result.data.photo_url) loadPhoto()
       } catch (error) {
-        if (!controller.signal.aborted) setPresentationError(error.message || 'No se pudo cargar la presentación.')
+        if (controller.signal.aborted) return
+        setPresentationError(error.message || 'No se pudo cargar la presentación.')
       } finally {
         if (!controller.signal.aborted) setPresentationLoading(false)
       }
@@ -147,7 +149,7 @@ export function ProfilePage() {
     loadPresentation()
     return () => {
       controller.abort()
-      if (photoObjectUrl) URL.revokeObjectURL(photoObjectUrl)
+      initialPhoto.current?.abort()
     }
   }, [expireSession, user?.uid, presentationAttempt])
 
@@ -311,6 +313,8 @@ export function ProfilePage() {
       } else if (!result.ok) {
         setPhotoError(apiError(result.data, 'No se pudo guardar la fotografía.'))
       } else {
+        initialPhoto.current?.abort()
+        setSavedPhotoSrc(null)
         setSavedPhotoUrl(result.data?.photo_url || null)
         setSelectedPhoto(null)
         setPhotoPreview(null)
@@ -345,6 +349,7 @@ export function ProfilePage() {
       } else if (!result.ok) {
         setPhotoError(apiError(result.data, 'No se pudo eliminar la fotografía.'))
       } else {
+        initialPhoto.current?.abort()
         setSavedPhotoUrl(null)
         setSavedPhotoSrc(null)
         setSelectedPhoto(null)

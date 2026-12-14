@@ -2,6 +2,11 @@
 
 ## Alcance y contrato comprobado
 
+La respuesta propia de GET/PATCH usa `uid` como US6. El perfil relacionado
+usa `id`. Ambos identifican el documento `users/{uid}`. El indicador
+`seller_has_photo` del explorador no concede acceso a los bytes. Cada descarga
+vuelve a comprobar la relación mediante la ruta protegida de US12.
+
 La presentación se añade al perfil existente sin reemplazar la identidad de
 Firebase Auth ni las relaciones Firestore. Todas las rutas requieren un ID token
 Firebase Bearer vigente y responden con `Cache-Control: no-store`.

@@ -90,7 +90,8 @@ export function ExplorerListingPage() {
             <div className="property-card__body">
               <h1 className="home-page__title">{property.title}</h1>
               <p><strong><PropertyPrice value={property.price} monthly /></strong></p>
-              <PresentationProfileIdentity uid={property.seller_id} name={property.seller_name || 'Vendedor'} />
+              <PresentationProfileIdentity key={property.seller_id} uid={property.seller_id}
+                  name={property.seller_name || 'Nombre no disponible'} hasPhoto={Boolean(property.seller_has_photo)} />
               <PropertyDetails property={property} showPrice={false} />
             </div>
           </article>

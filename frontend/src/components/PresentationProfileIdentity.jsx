@@ -10,7 +10,7 @@ function errorText(data) {
   return data?.error?.message || data?.error || 'No se pudo cargar la presentación. Inténtalo de nuevo.'
 }
 
-export function PresentationProfileIdentity({ uid, name = 'esta persona' }) {
+export function PresentationProfileIdentity({ uid, name = 'esta persona', hasPhoto }) {
   const { expireSession } = useAuth()
   const [open, setOpen] = useState(false)
   const [profile, setProfile] = useState(null)
@@ -19,16 +19,15 @@ export function PresentationProfileIdentity({ uid, name = 'esta persona' }) {
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
 
+  const loadProfile = hasPhoto === undefined || open
   useEffect(() => {
-    if (!uid) return undefined
+    if (!uid || !loadProfile) return undefined
     const controller = new AbortController()
-    let photoUrl = null
 
     async function load() {
       setLoading(true)
       setError('')
       setProfile(null)
-      setPhoto(null)
       try {
         const result = await getPresentation(uid, controller.signal)
         if (controller.signal.aborted) return
@@ -39,18 +38,6 @@ export function PresentationProfileIdentity({ uid, name = 'esta persona' }) {
         if (result.status === 404) throw new Error('No tienes acceso a esta presentación o el perfil ya no está disponible.')
         if (!result.ok || !result.data?.id || result.data.id !== uid) throw new Error(errorText(result.data))
         setProfile(result.data)
-
-        if (result.data.photo_url) {
-          const image = await getPresentationPhoto(uid, controller.signal)
-          if (controller.signal.aborted) return
-          if (image.status === 401) {
-            await expireSession()
-            return
-          }
-          if (!image.ok || !(image.data instanceof Blob)) throw new Error('No se pudo cargar la fotografía.')
-          photoUrl = URL.createObjectURL(image.data)
-          setPhoto(photoUrl)
-        }
       } catch (loadError) {
         if (!controller.signal.aborted) setError(loadError.message || 'No se pudo cargar la presentación.')
       } finally {
@@ -59,11 +46,34 @@ export function PresentationProfileIdentity({ uid, name = 'esta persona' }) {
     }
 
     load()
+    return () => controller.abort()
+  }, [expireSession, uid, attempt, loadProfile])
+
+  const showPhoto = profile && profile.id === uid ? Boolean(profile.photo_url) : hasPhoto
+  useEffect(() => {
+    if (!uid || !showPhoto) return undefined
+    const controller = new AbortController()
+    let url
+    async function loadPhoto() {
+      try {
+        const image = await getPresentationPhoto(uid, controller.signal)
+        if (controller.signal.aborted) return
+        if (image.status === 401) return await expireSession()
+        if (image.ok && image.data instanceof Blob) {
+          url = URL.createObjectURL(image.data)
+          setPhoto(url)
+        }
+      } catch {
+        // La presentación sigue disponible con la inicial.
+      }
+    }
+    loadPhoto()
     return () => {
       controller.abort()
-      if (photoUrl) URL.revokeObjectURL(photoUrl)
+      if (url) URL.revokeObjectURL(url)
+      setPhoto(null)
     }
-  }, [expireSession, uid, attempt])
+  }, [expireSession, uid, showPhoto])
 
   const displayName = name
 

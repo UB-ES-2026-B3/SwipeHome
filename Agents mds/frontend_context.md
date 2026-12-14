@@ -1,5 +1,13 @@
 # Contexto frontend de SwipeHome
 
+## Integración de US12 con US4 y US6
+
+El perfil propio compara `uid` con la sesión. La bio queda disponible mientras
+se descarga la imagen y los fallos de foto se muestran aparte. La tarjeta y la
+ficha usan `seller_name` y `seller_has_photo` junto a `seller_id`. La consulta
+del perfil relacionado se realiza al abrir el diálogo. El escenario E2E
+`presentation` de workflows cubre ambos roles con Django y Firebase local.
+
 
 ## US12.6 — verificación del recorrido de presentación (12 diciembre 2026)
 

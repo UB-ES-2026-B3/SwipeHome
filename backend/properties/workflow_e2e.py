@@ -8,6 +8,10 @@ from qa.fixtures import BrowserFixture
 
 
 class WorkflowBrowserTests(BrowserFixture):
+    def test_presentation_and_explorer(self):
+        self.seed("second", "other_seller", title="Otra casa", created_at=STAMP + timedelta(seconds=1))
+        self.browser("workflows", "presentation")
+
     def test_interest_confirmation_and_rejection(self):
         accepted, _ = self.publish(title="Piso para confirmar")
         rejected, _ = self.publish(title="Piso para rechazar")

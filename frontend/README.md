@@ -255,6 +255,17 @@ Firebase ni se probó en producción en esta US.
 
 ## US12.6 — recorrido de presentación desde la interfaz
 
+El GET propio devuelve `uid` y el de terceros devuelve `id`. El explorador
+muestra el nombre recibido en `seller_name` y su inicial. Si falta el nombre,
+indica «Nombre no disponible». Con `seller_has_photo` descarga la imagen
+mediante Bearer y una URL de objeto local. Solo solicita la presentación
+completa al abrir el diálogo con `seller_id`.
+
+Para repetir el recorrido integrado con el entorno QA de Auth y Firestore
+y `SWIPEHOME_E2E_CHROME`, ejecutar desde backend
+`python manage.py test properties.workflow_e2e.WorkflowBrowserTests.test_presentation_and_explorer`.
+El caso comprueba la edición del vendedor, dos tarjetas y el perfil del comprador.
+
 `/mi-perfil` carga y edita la bio de BUYER y SELLER, permite cancelar un borrador
 y ofrece reintento para la carga fallida. Las fotos se validan por tamaño, tipo
 y firma, se previsualizan, se pueden cancelar, subir, sustituir y eliminar.

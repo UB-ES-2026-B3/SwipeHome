@@ -13,7 +13,9 @@ def explore(user, params):
     records = repository.get_pending_listings(
         user.uid, limit=limit + 1, position=position, preferences=preferences,
     )
-    return page_result(records, limit, user.uid, salt=salt)
+    page = page_result(records, limit, user.uid, salt=salt)
+    repository.add_seller_identities(page["items"])
+    return page
 
 
 def decide(user, listing_id, value):

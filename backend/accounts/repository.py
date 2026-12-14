@@ -768,6 +768,35 @@ def _write_decision(transaction, refs, buyer_uid, listing_id, value, buyer_name)
     return {"id": key, **decision}, None if match is None else {"id": key, **match}, True
 
 
+def add_seller_identities(items):
+    """Solo para anuncios ya autorizados. Una lectura por lote y servicio."""
+    uids = {item["seller_id"] for item in items if item.get("seller_id")}
+    valid = [uid for uid in uids if len(uid) <= 128 and "/" not in uid
+             and uid not in {".", ".."} and not (uid.startswith("__") and uid.endswith("__"))]
+    profiles = {}
+    if valid:
+        client = firestore.client(app=get_app())
+        users = client.collection(USERS_COLLECTION)
+        for snap in client.get_all([users.document(uid) for uid in valid],
+                                   field_paths=["role", "name", "profile_photo"]):
+            data = snap.to_dict() or {}
+            if data.get("role") == "SELLER":
+                profiles[snap.id] = data
+    identities = {}
+    if profiles:
+        accounts = auth.get_users([auth.UidIdentifier(uid) for uid in profiles], app=get_app())
+        for account in accounts.users:
+            data = profiles[account.uid]
+            name = account.display_name or data.get("name")
+            if isinstance(name, str) and name.strip():
+                identities[account.uid] = (name.strip(), bool(data.get("profile_photo")))
+    for item in items:
+        uid = item.get("seller_id")
+        if uid not in identities:
+            logger.warning("Anuncio %s sin vendedor válido o sin nombre", item["id"])
+        item["seller_name"], item["seller_has_photo"] = identities.get(uid, (None, False))
+
+
 def get_pending_listings(buyer_uid, *, limit, position=None, preferences=None):
     """Recorre lotes con cursor y carga decisiones en batch, sin OFFSET ni N+1.
 
@@ -1169,6 +1198,7 @@ def get_explorer_listing(buyer_uid, listing_id):
         return None
     item = listing_item(listing_id, data)
     item["seller_id"] = data["seller_uid"]
+    add_seller_identities([item])
     return item
 
 

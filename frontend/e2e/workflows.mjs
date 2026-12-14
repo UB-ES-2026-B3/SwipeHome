@@ -27,6 +27,27 @@ async function selectHome(seller, title) {
   throw new Error('Vivienda ausente: ' + title)
 }
 
+async function presentation() {
+  const seller = await account('seller')
+  await open(seller, '/mi-perfil')
+  await seller.text('No has añadido una fotografía.')
+  await seller.fill('#profile-bio', 'Disponible para visitas')
+  await seller.click('Guardar presentación')
+  await seller.text('Presentación guardada correctamente.')
+  const buyer = await account('buyer')
+  await buyer.text('Otra casa')
+  await buyer.click('Ver presentación de Cuenta other_seller')
+  await buyer.text('Este usuario todavía no ha añadido una presentación.')
+  await buyer.click('Cerrar presentación', '[role="dialog"]')
+  await buyer.click('No me interesa')
+  await buyer.text('Piso luminoso')
+  await buyer.click('Ver presentación de Cuenta seller')
+  await buyer.text('Disponible para visitas')
+  await open(buyer, '/mi-perfil')
+  await buyer.text('No has añadido una fotografía.')
+  assert.equal(await buyer.evaluate(() => document.querySelector('#profile-bio').value), '')
+}
+
 async function matches() {
   const buyer = await account('buyer', mobile)
   const other = await account('other')
@@ -245,7 +266,7 @@ async function independent() {
 
 try {
   await {
-    matches, preferences, 'alerts-setup': alertsSetup, 'alerts-open': alertsOpen,
+    matches, preferences, presentation, 'alerts-setup': alertsSetup, 'alerts-open': alertsOpen,
     'independent-proposals': independent,
   }[scenario]()
   console.log(scenario + ': recorrido de navegador correcto')

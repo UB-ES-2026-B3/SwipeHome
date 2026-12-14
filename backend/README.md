@@ -363,6 +363,13 @@ SQL ni trazas. Los 500 permiten reintentar conservando el acceso del cliente.
 
 ### GET /api/inmuebles/explorar
 
+Cada elemento y la ficha `GET /api/inmuebles/{id}/exploracion` conservan
+`seller_id` (UID) y añaden `seller_name` y `seller_has_photo`. El nombre
+procede de Auth o del documento de usuario para cuentas sin display_name.
+Si falta la cuenta, el perfil SELLER o un nombre válido, se registra el ID
+del anuncio y se devuelve `null` y `false`. La foto requiere autorización
+en `GET /api/users/{uid}/profile/photo`.
+
 Incluye únicamente anuncios `published=true` con todos los campos del esquema
 de publicación, fecha y entre 1 y 10 referencias de fotografías.
 Excluye cualquier decisión propia, LIKE o PASS; las decisiones y matches de
@@ -375,6 +382,9 @@ Respuesta 200 de ejemplo:
   "items": [
     {
       "id": "listing-123",
+      "seller_id": "seller-34",
+      "seller_name": "Laura",
+      "seller_has_photo": false,
       "title": "Piso luminoso",
       "street": "Calle Mayor 1",
       "city": "Barcelona",
