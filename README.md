@@ -1,2 +1,8 @@
 # SwipeHome
-Somos 6 jóvenes con un sueño: hacer que el alquiler de pisos sea una experiencia agradable. Por ello, con esta aplicación podrás disponer de miles de pisos a tu alcance y con solo un movimiento decidir si te gusta o no; nunca antes alquilar había sido tan fácil.
+Somos seis jóvenes con un sueño en común: revolucionar la forma de encontrar un hogar.
+
+Creemos que buscar piso debería ser tan emocionante como imaginar la vida que construirás en él. Por eso, hemos creado una aplicación que pone miles de oportunidades al alcance de tu mano. Un simple movimiento para descubrir, elegir y conectar con tu futuro hogar.
+
+Olvídate de las búsquedas interminables y prepárate para una nueva forma de alquilar.
+
+Seis jóvenes. Un sueño. Miles de hogares. El próximo podría ser el tuyo.
