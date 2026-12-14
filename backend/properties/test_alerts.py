@@ -747,7 +747,10 @@ class FirestoreAlertsTests(SimpleTestCase):
         repository.save_search_preferences("buyer-1", {"min_price": "500.00", "max_price": "1500.00"})
         self.seed("prop-filter", seller_uid="seller-1", title="Piso caro", price_cents=300000)
 
-        ok_resp = self.client.get("/api/inmuebles/prop-ok/exploracion", HTTP_AUTHORIZATION="Bearer buyer-1")
+        seller = SimpleNamespace(uid="seller-1", display_name="Seller actual")
+        with patch.object(repository.auth, "get_users", return_value=SimpleNamespace(users=[seller])):
+            ok_resp = self.client.get("/api/inmuebles/prop-ok/exploracion", HTTP_AUTHORIZATION="Bearer buyer-1")
+        self.assertEqual(ok_resp.json()["seller_name"], "Seller actual")
         self.assertEqual(ok_resp.status_code, 200)
         self.assertEqual(ok_resp.json()["id"], "prop-ok")
 

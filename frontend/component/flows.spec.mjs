@@ -789,7 +789,7 @@ component('US 13.1 perfil refleja servidor y conserva avisos y filtros si falla 
   path: '/mi-perfil',
   role: 'BUYER',
   replies: {
-    getOwnPresentation: [success({ id: 'fixture', bio: '', photo_url: null })],
+    getOwnPresentation: [success({ uid: 'fixture', bio: '', photo_url: null })],
     getSearchPreferences: [success({ ...defaults, max_price: '650.00' })],
     getFilterOptions: [success({ cities: [] })],
     getExplorationAlerts: [success({ enabled: true, activated_at: stamp })],
@@ -850,7 +850,7 @@ component('US 13.1 reintenta la carga de avisos', 'SearchPreferencesForm', {
 component('US 13.1 vendedores no tienen acceso a avisos desde su perfil', 'ProfilePage', {
   path: '/mi-perfil',
   role: 'SELLER',
-  replies: { getOwnPresentation: [success({ id: 'fixture', bio: '', photo_url: null })] },
+  replies: { getOwnPresentation: [success({ uid: 'fixture', bio: '', photo_url: null })] },
 }, async (tab) => {
   await tab.text('Datos de la cuenta')
   assert.equal(await hasButton(tab, 'Editar preferencias'), false)
@@ -984,8 +984,8 @@ component('US 13.5 abrir una vivienda muestra su ficha y el perfil del vendedor'
   path: '/comprador/inicio',
   role: 'BUYER',
   replies: {
-    exploreProperties: [success(page([{ ...home, seller_id: 'seller-uid' }]))],
-    getExplorerListingDetail: [success({ ...home, seller_id: 'seller-uid' })],
+    exploreProperties: [success(page([{ ...home, seller_id: 'seller-uid', seller_name: 'Vendedora QA' }]))],
+    getExplorerListingDetail: [success({ ...home, seller_id: 'seller-uid', seller_name: 'Vendedora QA' })],
     getPresentation: [
       success({ id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: '<img src=x onerror=alert(1)>', photo_url: null }),
       success({ id: 'seller-uid', name: 'Vendedora QA', role: 'SELLER', bio: '<img src=x onerror=alert(1)>', photo_url: null }),
@@ -1000,7 +1000,7 @@ component('US 13.5 abrir una vivienda muestra su ficha y el perfil del vendedor'
     'ficha de la vivienda abierta')
   assert.deepEqual((await calls(tab, 'getExplorerListingDetail')).map(([id]) => id), ['home'])
   assert.equal(await tab.evaluate(() => document.querySelector('.presentation-profile-identity .profile-portrait[aria-hidden="true"]') !== null), true)
-  await tab.click('Ver presentación de Vendedor')
+  await tab.click('Ver presentación de Vendedora QA')
   await tab.text('<img src=x onerror=alert(1)>')
   assert.equal(await tab.evaluate(() => document.querySelectorAll('.presentation-profile img').length), 0)
   await tab.key('Escape', 27)
@@ -1015,8 +1015,8 @@ component('US 12.6 Comprador recupera su perfil, guarda, cancela y limpia la pre
   replies: {
     getOwnPresentation: [
       error(503, 'No se pudo cargar la presentación.'),
-      success({ id: 'buyer-us126', bio: 'Presentación inicial', photo_url: null }),
-      success({ id: 'buyer-us126', bio: 'Presentación inicial', photo_url: null }),
+      success({ uid: 'buyer-us126', bio: 'Presentación inicial', photo_url: null }),
+      success({ uid: 'buyer-us126', bio: 'Presentación inicial', photo_url: null }),
     ],
     updatePresentationBio: [
       success({ bio: 'x'.repeat(1000) }),
@@ -1087,7 +1087,7 @@ component('US 12.6 Vendedor valida, previsualiza, cancela, sustituye y elimina s
   user: { uid: 'seller-us126', name: 'Vendedora QA', email: 'seller@example.com', role: 'SELLER' },
   viewport: { width: 390, height: 844, mobile: true },
   replies: {
-    getOwnPresentation: [success({ id: 'seller-us126', bio: '', photo_url: null })],
+    getOwnPresentation: [success({ uid: 'seller-us126', bio: '', photo_url: null })],
     updatePresentationBio: [success({ bio: 'Perfil de vendedora' })],
     uploadPresentationPhoto: [success({ photo_url: '/api/perfil/foto' }), success({ photo_url: '/api/perfil/foto' })],
     getPresentationPhoto: [success({ __qaBlob: true }), success({ __qaBlob: true })],
@@ -1683,4 +1683,36 @@ component('US 11.8 presenta estados vacíos, errores recuperables y sesión expi
   await tab.text('Encuentra tu')
   assert.equal(await tab.evaluate(() => window.qa.expireCount), 1)
   assert.equal(await tab.evaluate(() => document.body.innerText.includes('Sesión caducada')), false)
+})
+
+component('US 12 conserva la bio si falla la descarga de la foto', 'App', {
+  path: '/mi-perfil', role: 'SELLER',
+  replies: {
+    getOwnPresentation: [success({ uid: 'fixture', bio: 'Mi bio', photo_url: '/api/users/fixture/profile/photo' })],
+    getPresentationPhoto: [{ throw: 'offline' }],
+  },
+}, async (tab) => {
+  await tab.text('No se pudo cargar la fotografía guardada.')
+  assert.equal(await tab.evaluate(() => document.querySelector('textarea').value), 'Mi bio')
+})
+
+component('US 12 identifica dos vendedores sin precargar sus presentaciones', 'App', {
+  path: '/comprador/inicio', role: 'BUYER',
+  replies: {
+    exploreProperties: [success(page([
+      { ...home, seller_id: 'ana', seller_name: 'Ana' },
+      { ...home, id: 'next', seller_id: 'luis', seller_name: 'Luis' },
+    ]))],
+    decideProperty: [success({ decision: { listing_id: 'home', value: 'PASS' }, match: null })],
+    getPresentation: [success({ id: 'luis', role: 'SELLER', name: 'Luis', bio: '', photo_url: null })],
+  },
+}, async (tab) => {
+  await tab.text('Ana')
+  assert.equal(await tab.evaluate(() => document.querySelector('.presentation-profile-identity .profile-portrait').textContent), 'A')
+  await tab.evaluate(() => document.querySelector('button[aria-label="No me interesa"]').click())
+  await tab.text('Luis')
+  assert.deepEqual(await calls(tab, 'getPresentation'), [])
+  await tab.click('Ver presentación de Luis')
+  await tab.text('Este usuario todavía no ha añadido una presentación.')
+  assert.equal((await calls(tab, 'getPresentation'))[0][0], 'luis')
 })

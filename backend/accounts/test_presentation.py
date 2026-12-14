@@ -108,6 +108,34 @@ class PresentationTests(EmulatorFixture):
             self.assertEqual(image.headers["Content-Type"], "image/png")
             self.assertEqual(image.content, image_bytes("PNG"))
 
+    def test_explorer_seller_identity(self):
+        self.seed("second", "other_seller")
+        self.seed("again", "seller")
+        self.check(self.upload("seller"), 200)
+        ref = repository._users().document(self.uids["seller"])
+        ref.update({"name": "Nombre antiguo"})
+        self.addCleanup(ref.update, {"name": "Cuenta seller"})
+        own = self.assert_status(self.request("GET", ME, "buyer"), 200)
+        with patch.object(repository.auth, "get_users", wraps=repository.auth.get_users) as lookup:
+            page = self.assert_status(self.request("GET", "/api/inmuebles/explorar", "buyer"), 200)
+        lookup.assert_called_once()
+        self.assertEqual(len(lookup.call_args.args[0]), 2)
+        self.assertEqual(own["uid"], self.uids["buyer"])
+        self.assertNotIn("id", own)
+        self.assertEqual(len(page["items"]), 3)
+        for item in page["items"]:
+            seller = "other_seller" if item["id"] == "second" else "seller"
+            self.assertEqual(item["seller_id"], self.uids[seller])
+            self.assertEqual(item["seller_name"], f"Cuenta {seller}")
+            self.assertEqual(item["seller_has_photo"], seller == "seller")
+            self.assertNotIn("email", item)
+            self.assertNotIn(self.emails[seller], str(item))
+            self.assertEqual({key for key in item if key.startswith("seller")},
+                             {"seller_id", "seller_name", "seller_has_photo"})
+        self.check_access("buyer", "seller", 200)
+        other = self.check(self.api("get", self.profile_path("other_seller"), "buyer"), 200)
+        self.assertIsNone(other.json()["photo_url"])
+
     def test_own_profile_legacy_validation_and_new_session(self):
         for user in ("buyer", "seller"):
             with self.subTest(user=user):
